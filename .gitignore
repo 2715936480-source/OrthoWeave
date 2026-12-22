@@ -20,6 +20,7 @@ htmlcov/
 build/
 dist/
 *.whl
+*.zip
 
 # Temporary large geospatial outputs
 *.tif

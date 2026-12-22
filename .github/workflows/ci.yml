@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install OrthoWeave with dev extras
+        run: python -m pip install -e ".[dev]"
+
+      - name: Run pytest suite (strict warnings)
+        run: python -m pytest -v -W error::DeprecationWarning -W error::PendingDeprecationWarning
+
+      - name: Verify CLI version
+        run: orthoweave --version
+
+      - name: Run offline environment doctor
+        run: orthoweave doctor
+
+      - name: List built-in sensor profiles
+        run: orthoweave profiles
+
+      - name: Run micro offline benchmark
+        run: orthoweave bench --size 512 --tile-size 128 --overlap 32 --json

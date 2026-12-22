@@ -12,6 +12,7 @@ from rasterio.errors import RasterioIOError
 
 from orthoweave import __version__
 from orthoweave.bench import run_benchmark
+from orthoweave.doctor import run_doctor
 from orthoweave.io.aligner import AlignmentError
 from orthoweave.io.inspector import inspect_rasters
 from orthoweave.pipeline import run_pipeline
@@ -450,3 +451,40 @@ def bench_cmd(
     typer.echo(f"  Throughput       : {report.throughput_mpix_per_sec:.2f} MPix/s")
     typer.echo(f"  Peak Heap (MB)   : {report.peak_memory_mb:.2f}")
     typer.echo(f"  Temp Cleaned     : {'Yes' if report.temp_cleaned else 'No'}")
+
+
+@app.command("doctor")
+def doctor_cmd(
+    json_output: bool = typer.Option(
+        False,
+        "--json",
+        help="Emit machine-readable JSON DoctorReport.",
+    ),
+) -> None:
+    """Verify offline runtime environment, C-library versions, PROJ lock, and smoke test."""
+    report = run_doctor()
+    if json_output:
+        typer.echo(report.model_dump_json(indent=2))
+        if not report.healthy:
+            raise typer.Exit(code=1)
+        return
+
+    status = "HEALTHY" if report.healthy else "UNHEALTHY"
+    typer.echo(f"OrthoWeave Doctor (v{report.engine_version}) - [{status}]")
+    typer.echo("-" * 64)
+    typer.echo(
+        f"  OS / Arch        : {report.platform_system} {report.platform_release} ({report.architecture})"
+    )
+    typer.echo(f"  Python           : {report.python_version} ({report.python_executable})")
+    typer.echo(f"  PROJ Net Enabled : {report.proj_network_enabled}")
+    typer.echo("")
+    for check in report.checks:
+        tag = "[OK]  " if check.ok else "[FAIL]"
+        typer.echo(f"  {tag} {check.name}: {check.detail}")
+    typer.echo("-" * 64)
+    typer.echo(
+        f"  Smoke Test       : {'PASS' if report.smoke_test_passed else 'FAIL'} "
+        f"({report.smoke_test_elapsed_ms:.1f} ms, temp_cleaned={report.smoke_test_temp_cleaned})"
+    )
+    if not report.healthy:
+        raise typer.Exit(code=1)
