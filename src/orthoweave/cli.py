@@ -6,11 +6,15 @@ from pathlib import Path
 from typing import Optional
 
 import typer
+from pydantic import ValidationError
 from rasterio.errors import RasterioIOError
 
 from orthoweave import __version__
+from orthoweave.io.aligner import AlignmentError
 from orthoweave.io.inspector import inspect_rasters
+from orthoweave.pipeline import run_pipeline
 from orthoweave.schemas.inspect import InspectReport, RasterInspectSummary
+from orthoweave.schemas.model_spec import ModelSpec
 
 app = typer.Typer(
     name="orthoweave",
@@ -149,3 +153,80 @@ def inspect_cmd(
         typer.echo(report.model_dump_json(indent=2))
     else:
         typer.echo(_format_report_text(report))
+
+
+@app.command("run")
+def run_cmd(
+    model: Path = typer.Option(
+        ...,
+        "--model",
+        help="Path to validated model.yaml configuration file.",
+    ),
+    t1: Path = typer.Option(
+        ...,
+        "--t1",
+        help="Path to primary (T1) GeoTIFF raster.",
+    ),
+    t2: Optional[Path] = typer.Option(
+        None,
+        "--t2",
+        help="Optional path to secondary (T2) GeoTIFF raster for bi-temporal models.",
+    ),
+    out: Path = typer.Option(
+        ...,
+        "--out",
+        help="Output directory for prob_map.tif, result.gpkg, and run_manifest.json.",
+    ),
+) -> None:
+    """Run offline streaming alignment, inference, weaving, and GPKG export."""
+    if not model.exists():
+        typer.echo(f"Error: model config not found: {model}", err=True)
+        raise typer.Exit(code=1)
+    if not t1.exists():
+        typer.echo(f"Error: T1 raster not found: {t1}", err=True)
+        raise typer.Exit(code=1)
+    if t2 is not None and not t2.exists():
+        typer.echo(f"Error: T2 raster not found: {t2}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        spec = ModelSpec.from_yaml(model)
+        result = run_pipeline(
+            spec,
+            t1_path=t1,
+            t2_path=t2,
+            out_dir=out,
+            model_spec_path=model,
+            progress_cb=typer.echo,
+        )
+    except (
+        AlignmentError,
+        ValidationError,
+        RasterioIOError,
+        ValueError,
+        NotImplementedError,
+    ) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    m = result.manifest
+    typer.echo("-" * 60)
+    typer.echo(f"OrthoWeave Run Summary (v{m.engine_version}, run_id={m.run_id})")
+    typer.echo(f"  Model            : {m.model_name} ({m.model_task})")
+    typer.echo(f"  Working CRS      : {m.working_crs}")
+    if m.effective_bbox is not None:
+        bb = m.effective_bbox
+        typer.echo(
+            f"  Effective BBox   : ({bb.minx:.4f}, {bb.miny:.4f}, {bb.maxx:.4f}, {bb.maxy:.4f})"
+        )
+    typer.echo(
+        f"  Tiles            : {m.processed_tiles} processed / "
+        f"{m.skipped_empty_tiles} skipped empty / {m.total_tiles} total"
+    )
+    typer.echo(f"  Detected Patches : {m.detected_patches}")
+    typer.echo(f"  Total Area (m^2) : {m.total_change_area_m2:,.2f}")
+    typer.echo(f"  Peak Memory (MB) : {m.peak_memory_mb:.2f}")
+    typer.echo(f"  Elapsed (s)      : {m.stage_timings_sec.get('total', 0.0):.2f}")
+    typer.echo(f"  prob_map.tif     : {result.prob_map_path}")
+    typer.echo(f"  result.gpkg      : {result.gpkg_path}")
+    typer.echo(f"  run_manifest.json: {result.manifest_path}")

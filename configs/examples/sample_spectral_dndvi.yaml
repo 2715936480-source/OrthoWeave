@@ -1,0 +1,47 @@
+# Sample bi-temporal spectral dNDVI change detection configuration for OrthoWeave (Phase 1)
+schema_version: "0.1"
+name: "sample_spectral_dndvi_4band"
+version: "0.1.0"
+description: "Out-of-the-box physical baseline using bi-temporal |NDVI(t2) - NDVI(t1)|."
+task: "spectral_index"
+
+backend:
+  type: "spectral_formula"
+  formula: "dndvi"
+  device: "cpu"
+  params:
+    direction: "abs"
+    mapping: "linear"
+    low: 0.0
+    high: 0.8
+
+input:
+  temporal_inputs: 2
+  band_mapping:
+    red: 1
+    green: 2
+    blue: 3
+    nir: 4
+  input_order:
+    - red
+    - green
+    - blue
+    - nir
+  nodata_policy: "mask_any"
+
+normalization:
+  strategy: "none"
+
+tiling:
+  tile_size: 256
+  overlap: 64
+  blend_mode: "hann"
+  pad_mode: "reflect"
+  batch_size: 4
+
+postprocess:
+  threshold: 0.5
+  min_area_m2: 500.0
+  simplify_tolerance_m: 1.0
+  class_map:
+    1: "vegetation_change"

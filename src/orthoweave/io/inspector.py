@@ -12,9 +12,9 @@ import pyproj
 import rasterio
 from rasterio.warp import calculate_default_transform
 from rasterio.windows import Window
+import shapely
 from shapely.geometry import Polygon
 from shapely.geometry.base import BaseGeometry
-from shapely.ops import transform as shapely_transform
 
 from orthoweave import __version__
 from orthoweave.schemas.inspect import (
@@ -352,7 +352,9 @@ def compare_raster_pair(
             t2_res_in_ref: Optional[tuple[float, float]] = t2_summary.resolution
         else:
             transformer = pyproj.Transformer.from_crs(crs2, crs1, always_xy=True)
-            poly2_in_ref = shapely_transform(transformer.transform, poly2_native)
+            poly2_in_ref = shapely.transform(
+                poly2_native, transformer.transform, interleaved=False
+            )
             try:
                 dst_transform, _, _ = calculate_default_transform(
                     crs2_raw,

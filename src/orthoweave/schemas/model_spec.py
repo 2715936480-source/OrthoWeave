@@ -3,12 +3,22 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 TaskType = Literal["segmentation", "change_detection", "spectral_index"]
+
+_SINGLE_TEMPORAL_PRESETS = frozenset({"ndvi", "ndwi", "mndwi", "nbr"})
+_BI_TEMPORAL_PRESETS = frozenset({"dndvi", "dnbr", "dmndwi", "dndwi"})
 
 
 class BackendSpec(BaseModel):
@@ -20,6 +30,7 @@ class BackendSpec(BaseModel):
     weights_path: Optional[str] = None
     formula: Optional[str] = None
     device: Literal["auto", "cpu", "cuda"] = "cpu"
+    params: dict[str, Any] = Field(default_factory=dict)
 
 
 class InputSpec(BaseModel):
@@ -126,7 +137,7 @@ class TilingSpec(BaseModel):
 
     tile_size: int = Field(default=512, ge=32, le=8192)
     overlap: int = Field(default=64, ge=0)
-    blend_mode: Literal["crop_core", "hann", "gaussian", "average"] = "crop_core"
+    blend_mode: Literal["hann", "gaussian", "center_crop", "crop_core", "average"] = "crop_core"
     pad_mode: Literal["reflect", "constant", "edge"] = "reflect"
     batch_size: int = Field(default=1, ge=1, le=256)
 
@@ -147,14 +158,31 @@ class TilingSpec(BaseModel):
 class PostprocessSpec(BaseModel):
     """Vectorization and real-world metric filtering parameters."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     threshold: float = Field(default=0.5, ge=0.0, le=1.0)
-    min_area_sqm: float = Field(default=0.0, ge=0.0)
-    max_area_sqm: Optional[float] = Field(default=None, gt=0.0)
+    min_area_sqm: float = Field(
+        default=0.0,
+        ge=0.0,
+        validation_alias=AliasChoices("min_area_sqm", "min_area_m2"),
+    )
+    max_area_sqm: Optional[float] = Field(
+        default=None,
+        gt=0.0,
+        validation_alias=AliasChoices("max_area_sqm", "max_area_m2"),
+    )
     simplify_tolerance_m: float = Field(default=0.0, ge=0.0)
-    hole_fill_area_sqm: float = Field(default=0.0, ge=0.0)
+    hole_fill_area_sqm: float = Field(
+        default=0.0,
+        ge=0.0,
+        validation_alias=AliasChoices("hole_fill_area_sqm", "hole_fill_area_m2"),
+    )
     class_map: dict[int, str] = Field(default_factory=lambda: {1: "target"})
+
+    @property
+    def min_area_m2(self) -> float:
+        """Alias for min_area_sqm in square meters."""
+        return self.min_area_sqm
 
     @field_validator("class_map")
     @classmethod
@@ -197,20 +225,42 @@ class ModelSpec(BaseModel):
             raise ValueError(
                 "task 'change_detection' requires input.temporal_inputs == 2"
             )
-        if self.task in ("segmentation", "spectral_index") and self.input.temporal_inputs != 1:
+        if self.task == "segmentation" and self.input.temporal_inputs != 1:
             raise ValueError(
-                f"task '{self.task}' requires input.temporal_inputs == 1"
+                "task 'segmentation' requires input.temporal_inputs == 1"
             )
 
         # Task vs backend consistency
+        formula_norm = (self.backend.formula or "").strip().lower()
         if self.task == "spectral_index":
             if self.backend.type != "spectral_formula":
                 raise ValueError(
                     "task 'spectral_index' requires backend.type == 'spectral_formula'"
                 )
-            if not self.backend.formula or not self.backend.formula.strip():
+            if not formula_norm:
                 raise ValueError(
                     "task 'spectral_index' requires a non-empty backend.formula"
+                )
+            if formula_norm in _BI_TEMPORAL_PRESETS and self.input.temporal_inputs != 2:
+                raise ValueError(
+                    f"spectral formula '{formula_norm}' requires input.temporal_inputs == 2"
+                )
+            if formula_norm in _SINGLE_TEMPORAL_PRESETS and self.input.temporal_inputs != 1:
+                raise ValueError(
+                    f"spectral formula '{formula_norm}' requires input.temporal_inputs == 1"
+                )
+        elif self.backend.type == "spectral_formula":
+            if not formula_norm:
+                raise ValueError(
+                    "backend.type 'spectral_formula' requires a non-empty backend.formula"
+                )
+            if formula_norm in _BI_TEMPORAL_PRESETS and self.input.temporal_inputs != 2:
+                raise ValueError(
+                    f"spectral formula '{formula_norm}' requires input.temporal_inputs == 2"
+                )
+            if formula_norm in _SINGLE_TEMPORAL_PRESETS and self.input.temporal_inputs != 1:
+                raise ValueError(
+                    f"spectral formula '{formula_norm}' requires input.temporal_inputs == 1"
                 )
         elif self.backend.type in ("onnx", "torchscript"):
             if not self.backend.weights_path or not self.backend.weights_path.strip():
