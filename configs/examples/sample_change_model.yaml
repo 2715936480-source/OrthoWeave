@@ -1,0 +1,46 @@
+# Sample bi-temporal change detection model configuration for OrthoWeave (Phase 0 contract)
+schema_version: "0.1"
+name: "sample_building_change_4band"
+version: "0.1.0"
+description: "Example 4-band bi-temporal change detection model spec (RGB + NIR)."
+task: "change_detection"
+
+backend:
+  type: "onnx"
+  weights_path: "models/sample_change_detector.onnx"
+  device: "cpu"
+
+input:
+  temporal_inputs: 2
+  band_mapping:
+    red: 1
+    green: 2
+    blue: 3
+    nir: 4
+  input_order:
+    - red
+    - green
+    - blue
+    - nir
+  nodata_policy: "mask_any"
+
+normalization:
+  strategy: "zscore"
+  mean: [1200.0, 1150.0, 1050.0, 2300.0]
+  std: [450.0, 420.0, 400.0, 750.0]
+
+tiling:
+  tile_size: 512
+  overlap: 64
+  blend_mode: "crop_core"
+  pad_mode: "reflect"
+  batch_size: 1
+
+postprocess:
+  threshold: 0.5
+  min_area_sqm: 50.0
+  max_area_sqm: 1000000.0
+  simplify_tolerance_m: 1.0
+  hole_fill_area_sqm: 10.0
+  class_map:
+    1: "building_change"

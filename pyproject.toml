@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "orthoweave"
+version = "0.1.0-dev"
+description = "Offline-first streaming BYOM inference and QA core engine for large remote sensing imagery."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "rasterio",
+    "pyproj",
+    "shapely",
+    "pyogrio",
+    "pydantic>=2",
+    "typer",
+    "numpy",
+    "pyyaml",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+]
+
+[project.scripts]
+orthoweave = "orthoweave.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
