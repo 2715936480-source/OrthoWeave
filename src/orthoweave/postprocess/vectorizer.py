@@ -183,31 +183,48 @@ def extract_and_filter_patches(
         raster_crs = pyproj.CRS.from_wkt(src.crs.to_wkt())
         wgs84_crs = pyproj.CRS.from_epsg(4326)
 
-        raw_polys: list[Polygon] = []
+        # Vectorize in exact integer pixel coordinates with 1-px chunk overlap so
+        # connected components spanning chunk lines merge with zero floating-point ULP gaps.
+        raw_pixel_polys: list[Polygon] = []
         height, width = int(src.height), int(src.width)
         for r0 in range(0, height, chunk_size):
-            win_h = min(chunk_size, height - r0)
+            win_h = min(chunk_size + 1, height - r0)
             for c0 in range(0, width, chunk_size):
-                win_w = min(chunk_size, width - c0)
+                win_w = min(chunk_size + 1, width - c0)
                 win = Window(c0, r0, win_w, win_h)
                 chunk = np.asarray(src.read(1, window=win), dtype=np.float32)
                 valid_mask = _is_valid_prob_mask(chunk, nodata)
                 fg = (valid_mask & (chunk >= threshold)).astype(np.uint8)
                 if not np.any(fg):
                     continue
-                win_tf = window_transform(win, src.transform)
-                for geom_dict, val in raster_shapes(fg, mask=(fg == 1), transform=win_tf):
+                pixel_tf = rasterio.Affine(1.0, 0.0, float(c0), 0.0, 1.0, float(r0))
+                for geom_dict, val in raster_shapes(fg, mask=(fg == 1), transform=pixel_tf):
                     if val != 1:
                         continue
                     repaired = _extract_polygonal(shape(geom_dict))
                     if repaired is not None:
-                        raw_polys.extend(_split_polygons(repaired))
+                        raw_pixel_polys.extend(_split_polygons(repaired))
 
-        if not raw_polys:
+        if not raw_pixel_polys:
             return []
 
-        merged = shapely.unary_union(raw_polys)
-        candidates = _split_polygons(merged)
+        merged_pixel = shapely.unary_union(raw_pixel_polys)
+        pixel_candidates = _split_polygons(merged_pixel)
+        if not pixel_candidates:
+            return []
+
+        a, b, c, d, e, f = src.transform[:6]
+
+        def _pix_to_world(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+            return (a * x + b * y + c, d * x + e * y + f)
+
+        candidates: list[Polygon] = []
+        for pix_poly in pixel_candidates:
+            world_geom = _extract_polygonal(
+                shapely.transform(pix_poly, _pix_to_world, interleaved=False)
+            )
+            if world_geom is not None:
+                candidates.extend(_split_polygons(world_geom))
         if not candidates:
             return []
 

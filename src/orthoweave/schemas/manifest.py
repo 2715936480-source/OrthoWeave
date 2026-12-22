@@ -26,6 +26,8 @@ class RunManifest(BaseModel):
     model_name: Optional[str] = None
     model_task: Optional[TaskType] = None
     model_spec_snapshot: Optional[dict[str, Any]] = None
+    model_weights_sha256: Optional[str] = None
+    execution_provider: Optional[str] = None
     inputs: list[str] = Field(..., min_length=1)
     input_sha256: dict[str, str] = Field(default_factory=dict)
     output_dir: Optional[str] = None

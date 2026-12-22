@@ -48,6 +48,10 @@ class BaseBackend(ABC):
         out = np.where(batch.valid_mask, out, 0.0).astype(np.float32, copy=False)
         return out
 
+    def get_runtime_metadata(self) -> dict[str, Any]:
+        """Return optional backend audit metadata (weights SHA-256, provider)."""
+        return {}
+
     def close(self) -> None:
         """Optional resource cleanup hook."""
 

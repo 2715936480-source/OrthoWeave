@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+from typing import Any, Optional
 
 import numpy as np
 import pyogrio.raw
 import shapely
+from shapely.geometry.base import BaseGeometry
 
 from orthoweave.postprocess.vectorizer import DetectedPatch
 from orthoweave.schemas.manifest import RunManifest
@@ -50,12 +52,12 @@ def export_patches_gpkg(
     if patches:
         geoms_wkb = shapely.to_wkb(np.array([p.geometry for p in patches], dtype=object))
         field_data = [
-            np.array([p.patch_id for p in patches], dtype=np.int64),
-            np.array([p.area_m2 for p in patches], dtype=np.float64),
-            np.array([p.centroid_lon for p in patches], dtype=np.float64),
-            np.array([p.centroid_lat for p in patches], dtype=np.float64),
-            np.array([p.mean_prob for p in patches], dtype=np.float64),
-            np.array([p.max_prob for p in patches], dtype=np.float64),
+            np.array([int(p.patch_id) for p in patches], dtype=np.int64),
+            np.array([float(p.area_m2) for p in patches], dtype=np.float64),
+            np.array([float(p.centroid_lon) for p in patches], dtype=np.float64),
+            np.array([float(p.centroid_lat) for p in patches], dtype=np.float64),
+            np.array([float(p.mean_prob) for p in patches], dtype=np.float64),
+            np.array([float(p.max_prob) for p in patches], dtype=np.float64),
         ]
     else:
         geoms_wkb = np.array([], dtype=object)
@@ -80,6 +82,35 @@ def export_patches_gpkg(
         promote_to_multi=True,
     )
     return target
+
+
+def read_gpkg_features(
+    path: str | Path,
+    *,
+    layer: Optional[str] = None,
+) -> tuple[dict[str, Any], list[BaseGeometry], list[dict[str, Any]]]:
+    """Read a GeoPackage layer with Python-native int/float field values."""
+    meta, _, geoms_wkb, field_data = pyogrio.raw.read(path, layer=layer)
+    geoms: list[BaseGeometry] = (
+        list(shapely.from_wkb(geoms_wkb)) if len(geoms_wkb) > 0 else []
+    )
+    field_names = [str(name) for name in meta.get("fields", [])]
+    n_rows = len(geoms)
+    records: list[dict[str, Any]] = []
+    for i in range(n_rows):
+        row: dict[str, Any] = {}
+        for col_idx, name in enumerate(field_names):
+            val = field_data[col_idx][i]
+            if isinstance(val, np.integer):
+                row[name] = int(val)
+            elif isinstance(val, np.floating):
+                row[name] = float(val)
+            elif isinstance(val, np.bool_):
+                row[name] = bool(val)
+            else:
+                row[name] = val
+        records.append(row)
+    return meta, geoms, records
 
 
 def write_run_manifest(manifest: RunManifest, out_path: str | Path) -> Path:

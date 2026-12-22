@@ -1,0 +1,48 @@
+# Sample bi-temporal ONNX change detection model (channel-concatenated single input)
+schema_version: "0.1"
+name: "sample_onnx_change_concat_4band"
+version: "0.1.0"
+description: "Example 4-band bi-temporal ONNX model using concat mode and 2-class softmax."
+task: "change_detection"
+
+backend:
+  type: "onnx"
+  weights_path: "models/sample_change_concat.onnx"
+  device: "cpu"
+  input_layout: "NCHW"
+  temporal_mode: "concat"
+  output_activation: "softmax"
+  foreground_class: 1
+
+input:
+  temporal_inputs: 2
+  band_mapping:
+    red: 1
+    green: 2
+    blue: 3
+    nir: 4
+  input_order:
+    - red
+    - green
+    - blue
+    - nir
+  nodata_policy: "mask_any"
+
+normalization:
+  strategy: "scale_clip"
+  scale_factor: 10000.0
+  clip_range: [0.0, 1.0]
+
+tiling:
+  tile_size: 512
+  overlap: 64
+  blend_mode: "hann"
+  pad_mode: "reflect"
+  batch_size: 1
+
+postprocess:
+  threshold: 0.5
+  min_area_m2: 100.0
+  simplify_tolerance_m: 1.0
+  class_map:
+    1: "change"

@@ -13,6 +13,7 @@ from orthoweave import __version__
 from orthoweave.io.aligner import AlignmentError
 from orthoweave.io.inspector import inspect_rasters
 from orthoweave.pipeline import run_pipeline
+from orthoweave.qa.evaluator import evaluate_predictions
 from orthoweave.schemas.inspect import InspectReport, RasterInspectSummary
 from orthoweave.schemas.model_spec import ModelSpec
 
@@ -201,6 +202,9 @@ def run_cmd(
         )
     except (
         AlignmentError,
+        FileNotFoundError,
+        ImportError,
+        AttributeError,
         ValidationError,
         RasterioIOError,
         ValueError,
@@ -230,3 +234,92 @@ def run_cmd(
     typer.echo(f"  prob_map.tif     : {result.prob_map_path}")
     typer.echo(f"  result.gpkg      : {result.gpkg_path}")
     typer.echo(f"  run_manifest.json: {result.manifest_path}")
+
+
+@app.command("eval")
+def eval_cmd(
+    pred: Path = typer.Option(
+        ...,
+        "--pred",
+        help="Path to predicted detections GeoPackage (result.gpkg).",
+    ),
+    gt: Path = typer.Option(
+        ...,
+        "--gt",
+        help="Path to ground-truth polygons GeoPackage (gt.gpkg).",
+    ),
+    t1: Path = typer.Option(
+        ...,
+        "--t1",
+        help="Path to primary (T1) reference GeoTIFF raster.",
+    ),
+    t2: Optional[Path] = typer.Option(
+        None,
+        "--t2",
+        help="Optional path to secondary (T2) GeoTIFF raster for side-by-side error chips.",
+    ),
+    out: Path = typer.Option(
+        ...,
+        "--out",
+        help="Output directory for qa_metrics.json and qa_report.html.",
+    ),
+    top_k: int = typer.Option(
+        6,
+        "--top-k",
+        min=0,
+        help="Maximum number of largest FP and FN error chips to render.",
+    ),
+    iou_threshold: float = typer.Option(
+        0.5,
+        "--iou-threshold",
+        min=0.05,
+        max=1.0,
+        help="IoU threshold for greedy 1-to-1 object-level matching.",
+    ),
+) -> None:
+    """Evaluate predictions against ground truth offline and emit HTML + JSON QA reports."""
+    for label, path in (("predictions", pred), ("ground truth", gt), ("T1 raster", t1)):
+        if not path.exists():
+            typer.echo(f"Error: {label} not found: {path}", err=True)
+            raise typer.Exit(code=1)
+    if t2 is not None and not t2.exists():
+        typer.echo(f"Error: T2 raster not found: {t2}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        report, metrics_path, html_path = evaluate_predictions(
+            pred_gpkg=pred,
+            gt_gpkg=gt,
+            t1_path=t1,
+            t2_path=t2,
+            out_dir=out,
+            top_k=top_k,
+            iou_threshold=iou_threshold,
+        )
+    except (AlignmentError, RasterioIOError, ValueError, RuntimeError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    cm = report.confusion_matrix
+    pm = report.pixel_metrics
+    om = report.object_metrics
+    typer.echo(f"OrthoWeave QA Report (v{report.engine_version}, mode={report.mode})")
+    typer.echo("-" * 60)
+    typer.echo(f"  Reference CRS    : {report.reference_crs}")
+    typer.echo(
+        f"  Valid / Excluded : {report.valid_pixels:,} / {report.excluded_nodata_pixels:,} px"
+    )
+    typer.echo(
+        f"  Confusion Matrix : TP={cm.tp:,}  FP={cm.fp:,}  FN={cm.fn:,}  TN={cm.tn:,}"
+    )
+    typer.echo(
+        f"  Pixel Metrics    : UA={pm.user_accuracy:.4f}  PA={pm.producer_accuracy:.4f}  "
+        f"IoU={pm.iou:.4f}  F1={pm.f1_score:.4f}  OA={pm.overall_accuracy:.4f}  Kappa={pm.kappa:.4f}"
+    )
+    typer.echo(
+        f"  Object Metrics   : TP={om.matched_tp}  FP={om.fp_count}  FN={om.fn_count}  "
+        f"P={om.precision:.4f}  R={om.recall:.4f}  F1={om.f1_score:.4f} (IoU>={om.iou_threshold:.2f})"
+    )
+    typer.echo(f"  Top-K Error Chips: {len(report.top_fp_patches)} FP, {len(report.top_fn_patches)} FN")
+    typer.echo(f"  qa_metrics.json  : {metrics_path}")
+    typer.echo(f"  qa_report.html   : {html_path}")

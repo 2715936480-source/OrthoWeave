@@ -17,11 +17,14 @@ dependencies = [
     "typer",
     "numpy",
     "pyyaml",
+    "onnxruntime",
+    "pillow",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest",
+    "onnx",
 ]
 
 [project.scripts]

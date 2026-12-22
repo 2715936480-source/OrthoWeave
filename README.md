@@ -2,7 +2,7 @@
 
 Offline-first streaming BYOM (Bring Your Own Model) inference and QA core engine for large remote sensing imagery.
 
-> **Current Stage — Phase 1 (`0.1.0-dev`)**: environment setup, Pydantic v2 config contracts (`schemas/`), streaming raster inspection (`orthoweave inspect`), zero-copy `WarpedVRT` multi-source alignment, disk-backed `np.memmap` sliding-window weaving, `BaseBackend` + `SpectralIndexBackend`, true UTM metric-area postprocessing, GeoPackage/manifest export, and `orthoweave run`. ONNX Runtime, evaluation/QA commands, web servers, and UI components are deferred to Phase 2+.
+> **Current Stage — Phase 2 (`0.1.0-dev`)**: adds BYOM **ONNX Runtime** (`NCHW`/`NHWC`, `dual_input`/`concat`, activations) and **Python Hook** (`<path.py>:<symbol>`) backends, cross-chunk exact pixel-space vector merging, strict `int64` GeoPackage `patch_id`, and offline scientific QA evaluation (`orthoweave eval` emitting `qa_metrics.json` + zero-CDN single-file `qa_report.html`). No PyTorch, Matplotlib, or Web/UI server dependencies.
 
 ## Windows Local Setup
 
@@ -49,8 +49,22 @@ Run zero-copy alignment, disk-backed streaming sliding-window inference, COG-lik
 
 Generated artifacts in `--out`:
 - `prob_map.tif`: Tiled (`256x256`), `DEFLATE`-compressed `float32` probability GeoTIFF with internal overviews and explicit NoData (`-1.0`).
-- `result.gpkg`: Standard GeoPackage (`detections` layer) with `patch_id`, `area_m2`, `centroid_lon`, `centroid_lat`, `mean_prob`, `max_prob`.
-- `run_manifest.json`: Reproducible `RunManifest` audit log (input SHA-256, CRS, effective BBox, tile stats, model snapshot, `tracemalloc` peak memory, stage timings).
+- `result.gpkg`: Standard GeoPackage (`detections` layer) with `patch_id` (`int64`), `area_m2`, `centroid_lon`, `centroid_lat`, `mean_prob`, `max_prob`.
+- `run_manifest.json`: Reproducible `RunManifest` audit log (input SHA-256, weights/hook SHA-256, ExecutionProvider, CRS, effective BBox, tile stats, model snapshot, `tracemalloc` peak memory, stage timings).
+
+## CLI Usage (`orthoweave eval`)
+
+Evaluate predictions against a ground-truth GeoPackage offline (excludes NoData borders, computes exact pixel confusion matrix + UA/PA/IoU/F1/OA/Kappa + object-level IoU metrics + Top-K Base64 PNG error atlas):
+
+```powershell
+.\.venv\Scripts\orthoweave.exe eval `
+  --pred outputs\dndvi_run\result.gpkg `
+  --gt path\to\gt.gpkg `
+  --t1 path\to\t1.tif `
+  --t2 path\to\t2.tif `
+  --out outputs\qa_eval `
+  --top-k 6
+```
 
 ## Running Tests
 
@@ -62,13 +76,13 @@ Tests run against real deterministic GeoTIFF files generated in temporary direct
 
 ## Repository Layout
 
-- `src/orthoweave/schemas/`: Pydantic v2 contracts (`ModelSpec`, `RunManifest`, `InspectReport`).
+- `src/orthoweave/schemas/`: Pydantic v2 contracts (`ModelSpec`, `RunManifest`, `InspectReport`, `QAReport`).
 - `src/orthoweave/io/`: Streaming raster inspector (`inspector.py`), zero-copy `WarpedVRT` aligner (`aligner.py`), and `pyogrio` GPKG / manifest exporter (`exporter.py`).
 - `src/orthoweave/tiling/`: `TileGrid`, blend kernels (`hann`, `gaussian`, `center_crop`), and disk-backed `StreamingWeaver`.
-- `src/orthoweave/backends/`: `BaseBackend` interface, `SpectralIndexBackend`, and registry.
-- `src/orthoweave/postprocess/`: Chunked vectorization, `shapely.make_valid` repair, and auto-UTM `area_m2` filtering.
+- `src/orthoweave/backends/`: `BaseBackend`, `SpectralIndexBackend`, `ONNXBackend`, `PythonHookBackend`, and registry.
+- `src/orthoweave/postprocess/`: Chunked exact-pixel-merged vectorization, `shapely.make_valid` repair, and auto-UTM `area_m2` filtering.
+- `src/orthoweave/qa/`: Offline confusion-matrix & object-IoU evaluator, Pillow error-chip renderer, and single-file zero-CDN HTML report generator.
 - `src/orthoweave/pipeline.py`: End-to-end streaming orchestrator with `tracemalloc` tracking.
-- `src/orthoweave/cli.py`: Typer CLI entry point (`orthoweave inspect` & `orthoweave run`).
-- `src/orthoweave/qa/`: Reserved Phase 2+ QA/eval module.
-- `configs/examples/`: Example YAML configs (`sample_change_model.yaml`, `sample_spectral_dndvi.yaml`).
-- `tests/`: Synthetic dirty-data GeoTIFF factories and `pytest` acceptance suite.
+- `src/orthoweave/cli.py`: Typer CLI entry point (`orthoweave inspect`, `orthoweave run`, `orthoweave eval`).
+- `configs/examples/`: Example YAML configs (`sample_change_model.yaml`, `sample_onnx_change_concat.yaml`, `sample_python_hook.yaml`, `sample_hook_adapter.py`, `sample_spectral_dndvi.yaml`).
+- `tests/`: Synthetic dirty-data GeoTIFF factories, real ONNX/Hook/QA tests, and `pytest` acceptance suite.

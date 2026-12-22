@@ -1,0 +1,44 @@
+# Sample pluggable Python hook configuration for OrthoWeave (Phase 2)
+schema_version: "0.1"
+name: "sample_python_hook_change"
+version: "0.1.0"
+description: "Offline Python hook example using ./sample_hook_adapter.py:predict_batch."
+task: "change_detection"
+
+backend:
+  type: "python_hook"
+  entrypoint: "./sample_hook_adapter.py:predict_batch"
+  device: "cpu"
+
+input:
+  temporal_inputs: 2
+  band_mapping:
+    red: 1
+    green: 2
+    blue: 3
+    nir: 4
+  input_order:
+    - red
+    - green
+    - blue
+    - nir
+  nodata_policy: "mask_any"
+
+normalization:
+  strategy: "scale_clip"
+  scale_factor: 4000.0
+  clip_range: [0.0, 1.0]
+
+tiling:
+  tile_size: 256
+  overlap: 64
+  blend_mode: "hann"
+  pad_mode: "reflect"
+  batch_size: 2
+
+postprocess:
+  threshold: 0.5
+  min_area_m2: 500.0
+  simplify_tolerance_m: 1.0
+  class_map:
+    1: "change"

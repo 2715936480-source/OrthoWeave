@@ -19,19 +19,31 @@ from orthoweave.schemas.model_spec import (
     TaskType,
     TilingSpec,
 )
+from orthoweave.schemas.qa import (
+    ConfusionMatrix,
+    ErrorPatchSummary,
+    ObjectMetrics,
+    PixelMetrics,
+    QAReport,
+)
 
 __all__ = [
     "AlertSeverity",
     "BackendSpec",
     "BoundingBox",
+    "ConfusionMatrix",
+    "ErrorPatchSummary",
     "InputSpec",
     "InspectAlert",
     "InspectReport",
     "ModelSpec",
     "NormalizationSpec",
+    "ObjectMetrics",
     "OverallSeverity",
     "PairInspectComparison",
+    "PixelMetrics",
     "PostprocessSpec",
+    "QAReport",
     "RasterInspectSummary",
     "RunManifest",
     "TaskType",

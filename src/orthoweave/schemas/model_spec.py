@@ -26,11 +26,26 @@ class BackendSpec(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["onnx", "torchscript", "spectral_formula", "custom"]
+    type: Literal["onnx", "torchscript", "spectral_formula", "python_hook", "custom"]
     weights_path: Optional[str] = None
+    entrypoint: Optional[str] = None
     formula: Optional[str] = None
     device: Literal["auto", "cpu", "cuda"] = "cpu"
+    input_layout: Literal["NCHW", "NHWC"] = "NCHW"
+    temporal_mode: Literal["auto", "dual_input", "concat"] = "auto"
+    input_names: Optional[list[str]] = None
+    output_name: Optional[str] = None
+    output_activation: Literal["auto", "none", "sigmoid", "softmax"] = "auto"
+    foreground_class: int = Field(default=1, ge=0)
+    providers: Optional[list[str]] = None
     params: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("input_layout", mode="before")
+    @classmethod
+    def _normalize_layout(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip().upper()
+        return value
 
 
 class InputSpec(BaseModel):
@@ -84,8 +99,18 @@ class NormalizationSpec(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    strategy: Literal["none", "minmax", "zscore", "scale", "percentile_clip"] = "none"
+    strategy: Literal[
+        "none",
+        "minmax",
+        "zscore",
+        "scale",
+        "scale_clip",
+        "percentile_clip",
+        "percentile",
+        "custom_mean_std",
+    ] = "none"
     scale_factor: Optional[float] = Field(default=None, gt=0)
+    clip_range: Optional[tuple[float, float]] = None
     mean: Optional[list[float]] = None
     std: Optional[list[float]] = None
     min_values: Optional[list[float]] = None
@@ -94,12 +119,36 @@ class NormalizationSpec(BaseModel):
 
     @model_validator(mode="after")
     def _validate_strategy_params(self) -> NormalizationSpec:
+        if self.clip_range is not None:
+            lo, hi = self.clip_range
+            if lo >= hi:
+                raise ValueError("clip_range must satisfy low < high")
+
         if self.strategy == "scale":
             if self.scale_factor is None:
                 raise ValueError("strategy 'scale' requires 'scale_factor'")
-        elif self.strategy == "zscore":
+        elif self.strategy == "scale_clip":
+            has_scale = self.scale_factor is not None
+            has_minmax = self.min_values is not None and self.max_values is not None
+            if not has_scale and not has_minmax:
+                raise ValueError(
+                    "strategy 'scale_clip' requires 'scale_factor' or both 'min_values' and 'max_values'"
+                )
+            if has_minmax:
+                assert self.min_values is not None and self.max_values is not None
+                if len(self.min_values) != len(self.max_values) or len(self.min_values) == 0:
+                    raise ValueError(
+                        "'min_values' and 'max_values' must be non-empty and equal length"
+                    )
+                if any(hi <= lo for lo, hi in zip(self.min_values, self.max_values)):
+                    raise ValueError(
+                        "each value in 'max_values' must be strictly greater than 'min_values'"
+                    )
+        elif self.strategy in ("zscore", "custom_mean_std"):
             if self.mean is None or self.std is None:
-                raise ValueError("strategy 'zscore' requires both 'mean' and 'std'")
+                raise ValueError(
+                    f"strategy '{self.strategy}' requires both 'mean' and 'std'"
+                )
             if len(self.mean) != len(self.std) or len(self.mean) == 0:
                 raise ValueError("'mean' and 'std' must be non-empty and equal length")
             if any(s <= 0 for s in self.std):
@@ -127,6 +176,13 @@ class NormalizationSpec(BaseModel):
                 raise ValueError(
                     "clip_percentiles must satisfy 0.0 <= low < high <= 100.0"
                 )
+        elif self.strategy == "percentile":
+            if self.clip_percentiles is not None:
+                low, high = self.clip_percentiles
+                if not (0.0 <= low < high <= 100.0):
+                    raise ValueError(
+                        "clip_percentiles must satisfy 0.0 <= low < high <= 100.0"
+                    )
         return self
 
 
@@ -261,6 +317,11 @@ class ModelSpec(BaseModel):
             if formula_norm in _SINGLE_TEMPORAL_PRESETS and self.input.temporal_inputs != 1:
                 raise ValueError(
                     f"spectral formula '{formula_norm}' requires input.temporal_inputs == 1"
+                )
+        elif self.backend.type == "python_hook":
+            if not self.backend.entrypoint or ":" not in self.backend.entrypoint:
+                raise ValueError(
+                    "backend.type 'python_hook' requires entrypoint in '<path.py>:<symbol>' format"
                 )
         elif self.backend.type in ("onnx", "torchscript"):
             if not self.backend.weights_path or not self.backend.weights_path.strip():

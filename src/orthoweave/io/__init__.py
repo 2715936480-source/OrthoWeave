@@ -10,6 +10,7 @@ from orthoweave.io.exporter import (
     GPKG_FIELDS,
     compute_sha256,
     export_patches_gpkg,
+    read_gpkg_features,
     write_run_manifest,
 )
 from orthoweave.io.inspector import (
@@ -31,5 +32,6 @@ __all__ = [
     "inspect_single_raster",
     "iter_streaming_windows",
     "open_aligned_view",
+    "read_gpkg_features",
     "write_run_manifest",
 ]

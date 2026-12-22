@@ -9,6 +9,9 @@ backend:
   type: "onnx"
   weights_path: "models/sample_change_detector.onnx"
   device: "cpu"
+  input_layout: "NCHW"
+  temporal_mode: "dual_input"
+  output_activation: "sigmoid"
 
 input:
   temporal_inputs: 2

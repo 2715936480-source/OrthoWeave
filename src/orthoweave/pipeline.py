@@ -46,8 +46,19 @@ def _apply_norm_single(
     if strategy == "scale":
         assert norm.scale_factor is not None
         out /= np.float32(norm.scale_factor)
-    elif strategy == "zscore":
+    elif strategy == "scale_clip":
+        if norm.scale_factor is not None:
+            out /= np.float32(norm.scale_factor)
+        elif norm.min_values is not None and norm.max_values is not None:
+            lo = np.asarray(norm.min_values, dtype=np.float32).reshape(1, -1, 1, 1)
+            hi = np.asarray(norm.max_values, dtype=np.float32).reshape(1, -1, 1, 1)
+            out = (out - lo) / (hi - lo)
+        c_lo, c_hi = norm.clip_range if norm.clip_range is not None else (0.0, 1.0)
+        np.clip(out, c_lo, c_hi, out=out)
+    elif strategy in ("zscore", "custom_mean_std"):
         assert norm.mean is not None and norm.std is not None
+        if norm.scale_factor is not None:
+            out /= np.float32(norm.scale_factor)
         mean = np.asarray(norm.mean, dtype=np.float32).reshape(1, -1, 1, 1)
         std = np.asarray(norm.std, dtype=np.float32).reshape(1, -1, 1, 1)
         out = (out - mean) / std
@@ -56,9 +67,10 @@ def _apply_norm_single(
         lo = np.asarray(norm.min_values, dtype=np.float32).reshape(1, -1, 1, 1)
         hi = np.asarray(norm.max_values, dtype=np.float32).reshape(1, -1, 1, 1)
         out = (out - lo) / (hi - lo)
-    elif strategy == "percentile_clip":
-        assert norm.clip_percentiles is not None
-        p_low, p_high = norm.clip_percentiles
+    elif strategy in ("percentile_clip", "percentile"):
+        p_low, p_high = (
+            norm.clip_percentiles if norm.clip_percentiles is not None else (2.0, 98.0)
+        )
         b, c, _, _ = out.shape
         for bi in range(b):
             vm = valid_mask[bi]
@@ -96,6 +108,7 @@ def run_pipeline(
     model_spec_path: Optional[str | Path] = None,
     backend: Optional[BaseBackend] = None,
     temp_dir: Optional[str | Path] = None,
+    vectorize_chunk_size: int = 2048,
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> PipelineRunResult:
     """Execute full OrthoWeave streaming align -> infer/weave -> vectorize/export flow."""
@@ -165,7 +178,17 @@ def run_pipeline(
             # Stage 2: Streaming Inference & Memmap Blending
             t_stage = time.perf_counter()
             _emit("[2/3] Running streaming tile inference and disk-backed weaving...")
-            active_backend = backend if backend is not None else create_backend(model_spec)
+            spec_base_dir = (
+                Path(model_spec_path).resolve().parent
+                if model_spec_path is not None
+                else None
+            )
+            active_backend = (
+                backend
+                if backend is not None
+                else create_backend(model_spec, base_dir=spec_base_dir)
+            )
+            runtime_meta = active_backend.get_runtime_metadata()
             total_tiles = grid.total_tiles
             processed_tiles = 0
             skipped_empty_tiles = 0
@@ -260,7 +283,11 @@ def run_pipeline(
         # Stage 3: Metric-Area Postprocessing, GPKG & Manifest Export
         t_stage = time.perf_counter()
         _emit("[3/3] Vectorizing, repairing topology, filtering by true UTM area_m2...")
-        patches = extract_and_filter_patches(prob_map_path, model_spec.postprocess)
+        patches = extract_and_filter_patches(
+            prob_map_path,
+            model_spec.postprocess,
+            chunk_size=vectorize_chunk_size,
+        )
         export_patches_gpkg(patches, gpkg_path, crs=working_crs)
         total_change_area_m2 = float(sum(p.area_m2 for p in patches))
         stage_timings["postprocess_export"] = round(time.perf_counter() - t_stage, 4)
@@ -278,6 +305,8 @@ def run_pipeline(
             model_name=model_spec.name,
             model_task=model_spec.task,
             model_spec_snapshot=model_spec.model_dump(mode="json"),
+            model_weights_sha256=runtime_meta.get("model_weights_sha256"),
+            execution_provider=runtime_meta.get("execution_provider"),
             inputs=input_list,
             input_sha256=input_sha256,
             output_dir=str(out),
