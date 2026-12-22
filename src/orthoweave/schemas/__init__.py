@@ -1,5 +1,6 @@
 """Configuration and report schemas for OrthoWeave."""
 
+from orthoweave.schemas.bench import BenchReport
 from orthoweave.schemas.inspect import (
     AlertSeverity,
     BoundingBox,
@@ -12,6 +13,7 @@ from orthoweave.schemas.inspect import (
 from orthoweave.schemas.manifest import RunManifest
 from orthoweave.schemas.model_spec import (
     BackendSpec,
+    CloudMaskSpec,
     InputSpec,
     ModelSpec,
     NormalizationSpec,
@@ -30,7 +32,9 @@ from orthoweave.schemas.qa import (
 __all__ = [
     "AlertSeverity",
     "BackendSpec",
+    "BenchReport",
     "BoundingBox",
+    "CloudMaskSpec",
     "ConfusionMatrix",
     "ErrorPatchSummary",
     "InputSpec",

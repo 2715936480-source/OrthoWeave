@@ -2,7 +2,7 @@
 
 Offline-first streaming BYOM (Bring Your Own Model) inference and QA core engine for large remote sensing imagery.
 
-> **Current Stage — Phase 2 (`0.1.0-dev`)**: adds BYOM **ONNX Runtime** (`NCHW`/`NHWC`, `dual_input`/`concat`, activations) and **Python Hook** (`<path.py>:<symbol>`) backends, cross-chunk exact pixel-space vector merging, strict `int64` GeoPackage `patch_id`, and offline scientific QA evaluation (`orthoweave eval` emitting `qa_metrics.json` + zero-CDN single-file `qa_report.html`). No PyTorch, Matplotlib, or Web/UI server dependencies.
+> **Current Stage — Phase 3 (`0.1.0-dev`)**: adds built-in domestic & international **satellite sensor presets** (`sentinel2_l2a`, `landsat8_9_oli`, `gf1_wfv`, `gf1_pms`, `gf2_pms`, `gf6_wfv`, `zy3_mux`, `jl1_kf`) with symbolic band resolution (`orthoweave profiles`), streaming **nearest-neighbor cloud/quality masks** (`--mask1`/`--mask2`), offline **benchmarking** (`orthoweave bench`), and engineering ADRs (`docs/ARCHITECTURE_DECISIONS.md`).
 
 ## Windows Local Setup
 
@@ -65,6 +65,26 @@ Evaluate predictions against a ground-truth GeoPackage offline (excludes NoData 
   --out outputs\qa_eval `
   --top-k 6
 ```
+
+## CLI Usage (`orthoweave profiles` & `orthoweave bench`)
+
+```powershell
+# List built-in satellite sensor profiles
+.\.venv\Scripts\orthoweave.exe profiles
+.\.venv\Scripts\orthoweave.exe profiles --name sentinel2_l2a --json
+
+# Run with external cloud/quality mask (strictly resampled with Resampling.nearest)
+.\.venv\Scripts\orthoweave.exe run `
+  --model configs\examples\sentinel2_fire_dnbr.yaml `
+  --t1 path\to\s2_t1.tif --t2 path\to\s2_t2.tif `
+  --mask1 path\to\scl_t1_20m.tif --mask2 path\to\scl_t2_20m.tif `
+  --out outputs\s2_fire
+
+# Run standardized offline streaming benchmark
+.\.venv\Scripts\orthoweave.exe bench --size 2048 --tile-size 512 --overlap 64
+```
+
+See [docs/ARCHITECTURE_DECISIONS.md](docs/ARCHITECTURE_DECISIONS.md) for the 6 core ADRs.
 
 ## Running Tests
 

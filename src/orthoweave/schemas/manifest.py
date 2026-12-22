@@ -39,6 +39,9 @@ class RunManifest(BaseModel):
     skipped_empty_tiles: int = Field(default=0, ge=0)
     detected_patches: int = Field(default=0, ge=0)
     total_change_area_m2: float = Field(default=0.0, ge=0.0)
+    cloud_mask_applied: bool = False
+    cloud_mask_mode: Optional[str] = None
+    masked_cloud_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
     peak_memory_mb: Optional[float] = Field(default=None, ge=0.0)
     stage_timings_sec: dict[str, float] = Field(default_factory=dict)
     outputs: dict[str, str] = Field(default_factory=dict)

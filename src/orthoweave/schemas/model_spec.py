@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, Union
 
 import yaml
 from pydantic import (
@@ -15,10 +15,44 @@ from pydantic import (
     model_validator,
 )
 
+from orthoweave.sensors.profiles import (
+    SENTINEL2_SCL_DEFAULT_INVALID,
+    get_sensor_profile,
+)
+
 TaskType = Literal["segmentation", "change_detection", "spectral_index"]
 
 _SINGLE_TEMPORAL_PRESETS = frozenset({"ndvi", "ndwi", "mndwi", "nbr"})
 _BI_TEMPORAL_PRESETS = frozenset({"dndvi", "dnbr", "dmndwi", "dndwi"})
+
+
+class CloudMaskSpec(BaseModel):
+    """Cloud / quality mask filtering configuration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    mode: Literal["sentinel2_scl", "nonzero_invalid", "invalid_values"] = "sentinel2_scl"
+    source: Literal["external", "embedded_band"] = "external"
+    band_index: int = Field(default=1, ge=1)
+    invalid_values: Optional[list[int]] = None
+
+    @model_validator(mode="after")
+    def _validate_mask_spec(self) -> CloudMaskSpec:
+        if self.enabled and self.mode == "invalid_values":
+            if not self.invalid_values:
+                raise ValueError(
+                    "cloud_mask.mode 'invalid_values' requires a non-empty 'invalid_values' list"
+                )
+        return self
+
+    def effective_invalid_values(self) -> tuple[int, ...]:
+        """Return concrete categorical values treated as invalid/cloudy."""
+        if self.invalid_values is not None:
+            return tuple(int(v) for v in self.invalid_values)
+        if self.mode == "sentinel2_scl":
+            return SENTINEL2_SCL_DEFAULT_INVALID
+        return ()
 
 
 class BackendSpec(BaseModel):
@@ -54,15 +88,14 @@ class InputSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     temporal_inputs: Literal[1, 2] = 1
-    band_mapping: dict[str, int]
-    input_order: list[str]
+    band_mapping: dict[str, int] = Field(default_factory=dict)
+    input_order: list[str] = Field(default_factory=list)
+    bands: Optional[list[Union[str, int]]] = None
     nodata_policy: Literal["mask_any", "mask_all", "ignore"] = "mask_any"
 
     @field_validator("band_mapping")
     @classmethod
     def _validate_band_mapping(cls, value: dict[str, int]) -> dict[str, int]:
-        if not value:
-            raise ValueError("band_mapping must not be empty")
         cleaned: dict[str, int] = {}
         for name, idx in value.items():
             stripped = name.strip()
@@ -78,14 +111,49 @@ class InputSpec(BaseModel):
     @field_validator("input_order")
     @classmethod
     def _validate_input_order(cls, value: list[str]) -> list[str]:
-        if not value:
-            raise ValueError("input_order must not be empty")
-        if len(set(value)) != len(value):
+        if value and len(set(value)) != len(value):
             raise ValueError("input_order must not contain duplicate band names")
         return value
 
+    @field_validator("bands")
+    @classmethod
+    def _validate_bands(cls, value: Optional[list[Union[str, int]]]) -> Optional[list[Union[str, int]]]:
+        if value is None:
+            return None
+        if not value:
+            raise ValueError("bands must not be empty when provided")
+        seen: set[str] = set()
+        cleaned: list[Union[str, int]] = []
+        for item in value:
+            if isinstance(item, bool):
+                raise ValueError(f"bands entry must be str or int, got bool ({item})")
+            if isinstance(item, int):
+                if item < 1:
+                    raise ValueError(f"integer band index must be >= 1, got {item}")
+                key = f"int:{item}"
+                if key in seen:
+                    raise ValueError(f"duplicate band index in bands: {item}")
+                seen.add(key)
+                cleaned.append(item)
+            elif isinstance(item, str):
+                s = item.strip()
+                if not s:
+                    raise ValueError("symbolic band name in bands must be non-empty")
+                key = f"str:{s.lower()}"
+                if key in seen:
+                    raise ValueError(f"duplicate band name in bands: '{s}'")
+                seen.add(key)
+                cleaned.append(s)
+            else:
+                raise ValueError(f"bands entry must be str or int, got {type(item).__name__}")
+        return cleaned
+
     @model_validator(mode="after")
     def _validate_order_in_mapping(self) -> InputSpec:
+        if not self.band_mapping:
+            raise ValueError("band_mapping must not be empty")
+        if not self.input_order:
+            raise ValueError("input_order must not be empty")
         missing = [name for name in self.input_order if name not in self.band_mapping]
         if missing:
             raise ValueError(
@@ -267,12 +335,99 @@ class ModelSpec(BaseModel):
     name: str = Field(..., min_length=1)
     version: str = Field(default="0.1.0", min_length=1)
     description: str = ""
+    sensor: Optional[str] = None
     task: TaskType
     backend: BackendSpec
     input: InputSpec
+    cloud_mask: Optional[CloudMaskSpec] = None
     normalization: NormalizationSpec = Field(default_factory=NormalizationSpec)
     tiling: TilingSpec = Field(default_factory=TilingSpec)
     postprocess: PostprocessSpec = Field(default_factory=PostprocessSpec)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _resolve_sensor_and_bands(cls, raw: Any) -> Any:
+        if not isinstance(raw, dict):
+            return raw
+
+        data = dict(raw)
+        sensor_name = data.get("sensor")
+        profile = None
+        if isinstance(sensor_name, str) and sensor_name.strip():
+            profile = get_sensor_profile(sensor_name)
+
+        inp_raw = data.get("input")
+        if isinstance(inp_raw, dict):
+            inp = dict(inp_raw)
+            manual_mapping_raw = inp.get("band_mapping") or {}
+            manual_mapping: dict[str, int] = dict(manual_mapping_raw) if isinstance(manual_mapping_raw, dict) else {}
+            manual_ci = {str(k).strip().lower(): int(v) for k, v in manual_mapping.items() if isinstance(v, int)}
+            sensor_ci = {k.lower(): v for k, v in profile.band_mapping.items()} if profile is not None else {}
+            sensor_idx_to_name = {v: k for k, v in profile.band_mapping.items()} if profile is not None else {}
+
+            bands_spec = inp.get("bands")
+            if isinstance(bands_spec, list) and len(bands_spec) > 0:
+                resolved_mapping: dict[str, int] = dict(manual_mapping)
+                resolved_order: list[str] = []
+                for item in bands_spec:
+                    if isinstance(item, bool):
+                        raise ValueError(f"bands entry must be str or int, got bool ({item})")
+                    if isinstance(item, int):
+                        if item < 1:
+                            raise ValueError(f"integer band index must be >= 1, got {item}")
+                        sym_name = sensor_idx_to_name.get(item, f"band_{item}")
+                        if sym_name in resolved_mapping and resolved_mapping[sym_name] != item:
+                            sym_name = f"band_{item}"
+                        resolved_mapping[sym_name] = item
+                        resolved_order.append(sym_name)
+                    elif isinstance(item, str):
+                        sym = item.strip()
+                        if not sym:
+                            raise ValueError("symbolic band name in bands must be non-empty")
+                        low = sym.lower()
+                        if low in manual_ci:
+                            idx = manual_ci[low]
+                        elif low in sensor_ci:
+                            idx = sensor_ci[low]
+                        else:
+                            hint = f" for sensor '{profile.name}'" if profile is not None else ""
+                            raise ValueError(f"Unmapped symbolic band '{sym}'{hint}")
+                        resolved_mapping[sym] = idx
+                        resolved_order.append(sym)
+                    else:
+                        raise ValueError(f"bands entry must be str or int, got {type(item).__name__}")
+                inp["band_mapping"] = resolved_mapping
+                if not inp.get("input_order"):
+                    inp["input_order"] = resolved_order
+            elif profile is not None:
+                # Merge sensor defaults underneath manual overrides so manual mappings win.
+                order_raw = inp.get("input_order")
+                if isinstance(order_raw, list) and order_raw:
+                    merged_mapping = dict(manual_mapping)
+                    for name in order_raw:
+                        if isinstance(name, str) and name not in merged_mapping:
+                            low = name.strip().lower()
+                            if low in sensor_ci:
+                                merged_mapping[name] = sensor_ci[low]
+                    inp["band_mapping"] = merged_mapping
+                elif not manual_mapping:
+                    inp["band_mapping"] = dict(profile.band_mapping)
+                    inp["input_order"] = list(profile.band_mapping.keys())
+            data["input"] = inp
+
+        # Auto-fill default scale_factor from sensor profile if omitted on scale/scale_clip.
+        if profile is not None:
+            norm_raw = data.get("normalization")
+            if isinstance(norm_raw, dict):
+                norm = dict(norm_raw)
+                strat = norm.get("strategy")
+                if strat in ("scale", "scale_clip") and norm.get("scale_factor") is None:
+                    has_minmax = norm.get("min_values") is not None and norm.get("max_values") is not None
+                    if not has_minmax:
+                        norm["scale_factor"] = profile.default_scale_factor
+                        data["normalization"] = norm
+
+        return data
 
     @model_validator(mode="after")
     def _validate_cross_fields(self) -> ModelSpec:

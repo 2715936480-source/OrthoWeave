@@ -1,0 +1,44 @@
+# Sentinel-2 L2A wildfire burn-scar monitoring using bi-temporal dNBR + SCL cloud mask
+schema_version: "0.1"
+name: "sentinel2_fire_dnbr"
+version: "0.1.0"
+description: "Wildfire burned-area detection from Sentinel-2 L2A NIR/SWIR2 (dNBR = NBR_t1 - NBR_t2)."
+sensor: "sentinel2_l2a"
+task: "spectral_index"
+
+backend:
+  type: "spectral_formula"
+  formula: "dnbr"
+  device: "cpu"
+  params:
+    direction: "decrease"
+    mapping: "linear"
+    low: 0.1
+    high: 0.66
+
+input:
+  temporal_inputs: 2
+  bands: ["NIR", "SWIR2"]
+  nodata_policy: "mask_any"
+
+cloud_mask:
+  enabled: true
+  mode: "sentinel2_scl"
+  source: "external"
+
+normalization:
+  strategy: "scale"
+
+tiling:
+  tile_size: 512
+  overlap: 64
+  blend_mode: "hann"
+  pad_mode: "reflect"
+  batch_size: 4
+
+postprocess:
+  threshold: 0.5
+  min_area_m2: 1000.0
+  simplify_tolerance_m: 5.0
+  class_map:
+    1: "burned_area"

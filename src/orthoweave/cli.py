@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Optional
 
@@ -10,12 +11,14 @@ from pydantic import ValidationError
 from rasterio.errors import RasterioIOError
 
 from orthoweave import __version__
+from orthoweave.bench import run_benchmark
 from orthoweave.io.aligner import AlignmentError
 from orthoweave.io.inspector import inspect_rasters
 from orthoweave.pipeline import run_pipeline
 from orthoweave.qa.evaluator import evaluate_predictions
 from orthoweave.schemas.inspect import InspectReport, RasterInspectSummary
 from orthoweave.schemas.model_spec import ModelSpec
+from orthoweave.sensors import get_sensor_profile, list_sensor_profiles
 
 app = typer.Typer(
     name="orthoweave",
@@ -173,6 +176,16 @@ def run_cmd(
         "--t2",
         help="Optional path to secondary (T2) GeoTIFF raster for bi-temporal models.",
     ),
+    mask1: Optional[Path] = typer.Option(
+        None,
+        "--mask1",
+        help="Optional external cloud/quality mask GeoTIFF for T1 (resampled with nearest).",
+    ),
+    mask2: Optional[Path] = typer.Option(
+        None,
+        "--mask2",
+        help="Optional external cloud/quality mask GeoTIFF for T2 (resampled with nearest).",
+    ),
     out: Path = typer.Option(
         ...,
         "--out",
@@ -189,6 +202,12 @@ def run_cmd(
     if t2 is not None and not t2.exists():
         typer.echo(f"Error: T2 raster not found: {t2}", err=True)
         raise typer.Exit(code=1)
+    if mask1 is not None and not mask1.exists():
+        typer.echo(f"Error: T1 cloud mask not found: {mask1}", err=True)
+        raise typer.Exit(code=1)
+    if mask2 is not None and not mask2.exists():
+        typer.echo(f"Error: T2 cloud mask not found: {mask2}", err=True)
+        raise typer.Exit(code=1)
 
     try:
         spec = ModelSpec.from_yaml(model)
@@ -196,6 +215,8 @@ def run_cmd(
             spec,
             t1_path=t1,
             t2_path=t2,
+            mask1_path=mask1,
+            mask2_path=mask2,
             out_dir=out,
             model_spec_path=model,
             progress_cb=typer.echo,
@@ -227,6 +248,11 @@ def run_cmd(
         f"  Tiles            : {m.processed_tiles} processed / "
         f"{m.skipped_empty_tiles} skipped empty / {m.total_tiles} total"
     )
+    if m.cloud_mask_applied:
+        typer.echo(
+            f"  Cloud Mask       : mode={m.cloud_mask_mode} "
+            f"(masked={m.masked_cloud_ratio * 100:.2f}%)"
+        )
     typer.echo(f"  Detected Patches : {m.detected_patches}")
     typer.echo(f"  Total Area (m^2) : {m.total_change_area_m2:,.2f}")
     typer.echo(f"  Peak Memory (MB) : {m.peak_memory_mb:.2f}")
@@ -323,3 +349,104 @@ def eval_cmd(
     typer.echo(f"  Top-K Error Chips: {len(report.top_fp_patches)} FP, {len(report.top_fn_patches)} FN")
     typer.echo(f"  qa_metrics.json  : {metrics_path}")
     typer.echo(f"  qa_report.html   : {html_path}")
+
+
+@app.command("profiles")
+def profiles_cmd(
+    name: Optional[str] = typer.Option(
+        None,
+        "--name",
+        help="Optional sensor profile name to display in detail.",
+    ),
+    json_output: bool = typer.Option(
+        False,
+        "--json",
+        help="Emit machine-readable JSON sensor profile definitions.",
+    ),
+) -> None:
+    """List built-in offline satellite sensor profiles and canonical band mappings."""
+    try:
+        selected = [get_sensor_profile(name)] if name else list_sensor_profiles()
+    except ValueError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        payload = (
+            selected[0].model_dump()
+            if name
+            else [p.model_dump() for p in selected]
+        )
+        typer.echo(json.dumps(payload, indent=2))
+        return
+
+    typer.echo(f"OrthoWeave Built-in Sensor Profiles ({len(selected)})")
+    typer.echo("-" * 72)
+    for p in selected:
+        bands_str = ", ".join(f"{k}:{v}" for k, v in p.band_mapping.items())
+        mask_str = (
+            f"Yes ({p.cloud_mask_mode}, invalid={p.cloud_mask_invalid_values})"
+            if p.has_cloud_mask_preset
+            else "No"
+        )
+        typer.echo(f"[{p.name}] {p.display_name}")
+        typer.echo(f"  Resolution       : {p.resolution_m}")
+        typer.echo(
+            f"  Bit / Scale      : {p.bit_depth}-bit / default_scale={p.default_scale_factor:g}"
+        )
+        typer.echo(f"  Bands (1-based)  : {bands_str}")
+        typer.echo(f"  Cloud Mask Preset: {mask_str}")
+        if p.description:
+            typer.echo(f"  Notes            : {p.description}")
+
+
+@app.command("bench")
+def bench_cmd(
+    size: int = typer.Option(4096, "--size", min=64, help="Synthetic image side length in pixels."),
+    tile_size: int = typer.Option(512, "--tile-size", min=32, max=8192, help="Sliding-window tile size."),
+    overlap: int = typer.Option(64, "--overlap", min=0, help="Overlap width in pixels."),
+    blend: str = typer.Option("hann", "--blend", help="Blend kernel mode: hann | center_crop."),
+    batch_size: int = typer.Option(4, "--batch-size", min=1, help="Inference batch size."),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON BenchReport."),
+) -> None:
+    """Run an offline streaming performance & peak-memory benchmark on synthetic GeoTIFFs."""
+    try:
+        report = run_benchmark(
+            size=size,
+            tile_size=tile_size,
+            overlap=overlap,
+            blend_mode=blend,
+            batch_size=batch_size,
+        )
+    except (ValueError, ValidationError, RasterioIOError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        typer.echo(report.model_dump_json(indent=2))
+        return
+
+    st = report.stage_timings_sec
+    typer.echo(f"OrthoWeave Offline Benchmark (v{report.engine_version})")
+    typer.echo("-" * 60)
+    typer.echo(
+        f"  Synthetic Image  : {report.image_size[0]} x {report.image_size[1]} "
+        f"({report.total_pixels / 1e6:.2f} MPix, 4-band uint16)"
+    )
+    typer.echo(
+        f"  Tiling / Blend   : tile={report.tile_size}, overlap={report.overlap}, "
+        f"blend={report.blend_mode}, batch={report.batch_size}"
+    )
+    typer.echo(
+        f"  Tiles            : {report.processed_tiles} processed / "
+        f"{report.skipped_empty_tiles} skipped empty / {report.total_tiles} total"
+    )
+    typer.echo(
+        f"  Stage Timings (s): align={st.get('align', 0.0):.3f}, "
+        f"infer_weave={st.get('inference_weave', 0.0):.3f}, "
+        f"post_export={st.get('postprocess_export', 0.0):.3f}, "
+        f"total={st.get('total', 0.0):.3f}"
+    )
+    typer.echo(f"  Throughput       : {report.throughput_mpix_per_sec:.2f} MPix/s")
+    typer.echo(f"  Peak Heap (MB)   : {report.peak_memory_mb:.2f}")
+    typer.echo(f"  Temp Cleaned     : {'Yes' if report.temp_cleaned else 'No'}")

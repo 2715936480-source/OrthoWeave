@@ -18,8 +18,10 @@ from rasterio.windows import Window
 from rasterio.windows import from_bounds as window_from_bounds
 from rasterio.windows import transform as window_transform
 
+from orthoweave.io.cloud_mask import AlignedCloudMask
 from orthoweave.io.inspector import _densified_bbox_polygon, _format_crs
 from orthoweave.schemas.inspect import BoundingBox
+from orthoweave.schemas.model_spec import CloudMaskSpec
 
 # Strictly disable PROJ network access for 100% offline-first operation.
 pyproj.network.set_network_enabled(False)
@@ -96,15 +98,23 @@ class AlignedRasterView:
         self,
         t1_path: str | Path,
         t2_path: Optional[str | Path] = None,
+        *,
+        mask1_path: Optional[str | Path] = None,
+        mask2_path: Optional[str | Path] = None,
+        cloud_mask_spec: Optional[CloudMaskSpec] = None,
     ) -> None:
         self.t1_path = Path(t1_path)
         self.t2_path = Path(t2_path) if t2_path is not None else None
         self.mode: str = "pair" if self.t2_path is not None else "single"
+        self._mask1_path = Path(mask1_path) if mask1_path is not None else None
+        self._mask2_path = Path(mask2_path) if mask2_path is not None else None
+        self._cloud_mask_spec = cloud_mask_spec
 
         self._stack = ExitStack()
         self._src1: Optional[rasterio.DatasetReader] = None
         self._src2: Optional[rasterio.DatasetReader] = None
         self._vrt2: Optional[WarpedVRT] = None
+        self._cloud_mask: Optional[AlignedCloudMask] = None
 
         self._crs: Optional[rasterio.crs.CRS] = None
         self._crs_str: str = ""
@@ -135,6 +145,31 @@ class AlignedRasterView:
         self._src1 = None
         self._src2 = None
         self._vrt2 = None
+        self._cloud_mask = None
+
+    def _attach_cloud_mask(self) -> None:
+        spec = self._cloud_mask_spec
+        if spec is None or not spec.enabled:
+            return
+        if spec.source == "embedded_band":
+            m1 = self.t1_path
+            m2 = self.t2_path
+        else:
+            m1 = self._mask1_path
+            m2 = self._mask2_path
+        if m1 is None and m2 is None:
+            return
+        assert self._crs is not None
+        cm = AlignedCloudMask(
+            spec,
+            target_crs=self._crs,
+            target_transform=self._transform,
+            width=self._width,
+            height=self._height,
+            mask1_path=m1,
+            mask2_path=m2,
+        )
+        self._cloud_mask = self._stack.enter_context(cm)
 
     def _open(self) -> None:
         src1 = self._stack.enter_context(rasterio.open(self.t1_path))
@@ -165,6 +200,7 @@ class AlignedRasterView:
                 maxy=float(src1.bounds.top),
                 crs=crs1_str,
             )
+            self._attach_cloud_mask()
             return
 
         src2 = self._stack.enter_context(rasterio.open(self.t2_path))
@@ -277,6 +313,7 @@ class AlignedRasterView:
             maxy=float(max(bottom, top)),
             crs=crs1_str,
         )
+        self._attach_cloud_mask()
 
     @property
     def crs(self) -> rasterio.crs.CRS:
@@ -320,6 +357,55 @@ class AlignedRasterView:
     def resampling(self) -> Optional[str]:
         return self._resampling
 
+    @property
+    def cloud_mask(self) -> Optional[AlignedCloudMask]:
+        return self._cloud_mask
+
+    @property
+    def cloud_mask_applied(self) -> bool:
+        return self._cloud_mask is not None and self._cloud_mask.applied
+
+    @property
+    def cloud_mask_mode(self) -> Optional[str]:
+        if self._cloud_mask is None or not self._cloud_mask.applied:
+            return None
+        return self._cloud_mask.mode
+
+    def compute_masked_cloud_ratio(
+        self,
+        band_indices: list[int],
+        *,
+        nodata_policy: str = "mask_any",
+        chunk_size: int = 1024,
+    ) -> float:
+        """Stream-compute exact fraction of base valid pixels removed by cloud mask."""
+        if not self.cloud_mask_applied or self._src1 is None or self._cloud_mask is None:
+            return 0.0
+
+        base_valid_total = 0
+        cloud_on_valid_total = 0
+        for r0 in range(0, self._height, chunk_size):
+            win_h = min(chunk_size, self._height - r0)
+            for c0 in range(0, self._width, chunk_size):
+                win_w = min(chunk_size, self._width - c0)
+                t1_win = Window(self._t1_col_off + c0, self._t1_row_off + r0, win_w, win_h)
+                t1_ma = self._src1.read(band_indices, window=t1_win, masked=True)
+                base_valid = _compute_valid_mask(t1_ma, nodata_policy)
+                if self._vrt2 is not None:
+                    t2_win = Window(c0, r0, win_w, win_h)
+                    t2_ma = self._vrt2.read(band_indices, window=t2_win, masked=True)
+                    base_valid = base_valid & _compute_valid_mask(t2_ma, nodata_policy)
+                n_base = int(np.count_nonzero(base_valid))
+                if n_base == 0:
+                    continue
+                cloud_2d = self._cloud_mask.read_cloud_mask(c0, r0, win_h, win_w)
+                base_valid_total += n_base
+                cloud_on_valid_total += int(np.count_nonzero(base_valid & cloud_2d))
+
+        if base_valid_total == 0:
+            return 0.0
+        return float(min(max(cloud_on_valid_total / base_valid_total, 0.0), 1.0))
+
     def read_tile(
         self,
         col_off: int,
@@ -359,6 +445,10 @@ class AlignedRasterView:
             valid_2d = valid_2d & valid2_2d
             t2_data = np.asarray(t2_ma.data, dtype=np.float32)
 
+        if self._cloud_mask is not None and self._cloud_mask.applied:
+            cloud_2d = self._cloud_mask.read_cloud_mask(col_off, row_off, valid_h, valid_w)
+            valid_2d = valid_2d & ~cloud_2d
+
         # Clean invalid sentinel values before padding so reflect never pulls NaN/-9999 inward.
         if not np.all(valid_2d):
             inv = ~valid_2d
@@ -378,6 +468,16 @@ class AlignedRasterView:
 def open_aligned_view(
     t1_path: str | Path,
     t2_path: Optional[str | Path] = None,
+    *,
+    mask1_path: Optional[str | Path] = None,
+    mask2_path: Optional[str | Path] = None,
+    cloud_mask_spec: Optional[CloudMaskSpec] = None,
 ) -> AlignedRasterView:
     """Create a context-managed zero-copy AlignedRasterView."""
-    return AlignedRasterView(t1_path=t1_path, t2_path=t2_path)
+    return AlignedRasterView(
+        t1_path=t1_path,
+        t2_path=t2_path,
+        mask1_path=mask1_path,
+        mask2_path=mask2_path,
+        cloud_mask_spec=cloud_mask_spec,
+    )

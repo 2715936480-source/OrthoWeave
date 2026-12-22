@@ -6,6 +6,11 @@ from orthoweave.io.aligner import (
     ZeroOverlapError,
     open_aligned_view,
 )
+from orthoweave.io.cloud_mask import (
+    SENTINEL2_SCL_CLASSES,
+    AlignedCloudMask,
+    evaluate_cloud_mask,
+)
 from orthoweave.io.exporter import (
     GPKG_FIELDS,
     compute_sha256,
@@ -21,12 +26,15 @@ from orthoweave.io.inspector import (
 )
 
 __all__ = [
+    "AlignedCloudMask",
     "AlignedRasterView",
     "AlignmentError",
     "GPKG_FIELDS",
+    "SENTINEL2_SCL_CLASSES",
     "ZeroOverlapError",
     "compare_raster_pair",
     "compute_sha256",
+    "evaluate_cloud_mask",
     "export_patches_gpkg",
     "inspect_rasters",
     "inspect_single_raster",

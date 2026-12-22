@@ -18,7 +18,8 @@ from orthoweave.io.aligner import open_aligned_view
 from orthoweave.io.exporter import compute_sha256, export_patches_gpkg, write_run_manifest
 from orthoweave.postprocess.vectorizer import extract_and_filter_patches
 from orthoweave.schemas.manifest import RunManifest
-from orthoweave.schemas.model_spec import ModelSpec, NormalizationSpec
+from orthoweave.schemas.model_spec import CloudMaskSpec, ModelSpec, NormalizationSpec
+from orthoweave.sensors import get_sensor_profile
 from orthoweave.tiling import StreamingWeaver, TileGrid, build_blend_kernel
 
 
@@ -99,12 +100,35 @@ def apply_normalization(
     return _apply_norm_single(arr, norm, valid_mask)
 
 
+def _resolve_cloud_mask_spec(
+    model_spec: ModelSpec,
+    mask1: Optional[Path],
+    mask2: Optional[Path],
+) -> Optional[CloudMaskSpec]:
+    if model_spec.cloud_mask is not None:
+        return model_spec.cloud_mask if model_spec.cloud_mask.enabled else None
+    if mask1 is None and mask2 is None:
+        return None
+    if model_spec.sensor:
+        profile = get_sensor_profile(model_spec.sensor)
+        if profile.has_cloud_mask_preset and profile.cloud_mask_mode:
+            return CloudMaskSpec(
+                enabled=True,
+                mode=profile.cloud_mask_mode,  # type: ignore[arg-type]
+                source="external",
+                invalid_values=list(profile.cloud_mask_invalid_values) or None,
+            )
+    return CloudMaskSpec(enabled=True, mode="nonzero_invalid", source="external")
+
+
 def run_pipeline(
     model_spec: ModelSpec,
     t1_path: str | Path,
     out_dir: str | Path,
     *,
     t2_path: Optional[str | Path] = None,
+    mask1_path: Optional[str | Path] = None,
+    mask2_path: Optional[str | Path] = None,
     model_spec_path: Optional[str | Path] = None,
     backend: Optional[BaseBackend] = None,
     temp_dir: Optional[str | Path] = None,
@@ -114,6 +138,8 @@ def run_pipeline(
     """Execute full OrthoWeave streaming align -> infer/weave -> vectorize/export flow."""
     t1 = Path(t1_path)
     t2 = Path(t2_path) if t2_path is not None else None
+    m1 = Path(mask1_path) if mask1_path is not None else None
+    m2 = Path(mask2_path) if mask2_path is not None else None
     out = Path(out_dir)
 
     if model_spec.input.temporal_inputs == 2 and t2 is None:
@@ -152,16 +178,37 @@ def run_pipeline(
         input_sha256: dict[str, str] = {"t1": compute_sha256(t1)}
         if t2 is not None:
             input_sha256["t2"] = compute_sha256(t2)
+        if m1 is not None:
+            input_sha256["mask1"] = compute_sha256(m1)
+        if m2 is not None:
+            input_sha256["mask2"] = compute_sha256(m2)
 
         band_indices = [
             model_spec.input.band_mapping[name] for name in model_spec.input.input_order
         ]
         tiling = model_spec.tiling
+        cloud_mask_spec = _resolve_cloud_mask_spec(model_spec, m1, m2)
 
-        with open_aligned_view(t1, t2) as view:
+        with open_aligned_view(
+            t1,
+            t2,
+            mask1_path=m1,
+            mask2_path=m2,
+            cloud_mask_spec=cloud_mask_spec,
+        ) as view:
             working_crs = view.crs_str
             target_resolution = view.resolution
             effective_bbox = view.bounds
+            cloud_mask_applied = view.cloud_mask_applied
+            cloud_mask_mode = view.cloud_mask_mode
+            masked_cloud_ratio = (
+                view.compute_masked_cloud_ratio(
+                    band_indices,
+                    nodata_policy=model_spec.input.nodata_policy,
+                )
+                if cloud_mask_applied
+                else 0.0
+            )
             grid = TileGrid(
                 height=view.height,
                 width=view.width,
@@ -318,6 +365,9 @@ def run_pipeline(
             skipped_empty_tiles=skipped_empty_tiles,
             detected_patches=len(patches),
             total_change_area_m2=total_change_area_m2,
+            cloud_mask_applied=cloud_mask_applied,
+            cloud_mask_mode=cloud_mask_mode,
+            masked_cloud_ratio=round(masked_cloud_ratio, 6),
             peak_memory_mb=peak_memory_mb,
             stage_timings_sec=stage_timings,
             outputs={

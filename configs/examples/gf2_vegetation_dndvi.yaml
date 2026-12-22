@@ -1,0 +1,39 @@
+# GaoFen-2 PMS vegetation degradation monitoring using bi-temporal dNDVI
+schema_version: "0.1"
+name: "gf2_vegetation_dndvi"
+version: "0.1.0"
+description: "Vegetation loss monitoring on GF-2 4m MSS imagery (dNDVI = NDVI_t1 - NDVI_t2)."
+sensor: "gf2_pms"
+task: "spectral_index"
+
+backend:
+  type: "spectral_formula"
+  formula: "dndvi"
+  device: "cpu"
+  params:
+    direction: "decrease"
+    mapping: "linear"
+    low: 0.1
+    high: 0.6
+
+input:
+  temporal_inputs: 2
+  bands: ["RED", "GREEN", "BLUE", "NIR"]
+  nodata_policy: "mask_any"
+
+normalization:
+  strategy: "scale"
+
+tiling:
+  tile_size: 512
+  overlap: 64
+  blend_mode: "hann"
+  pad_mode: "reflect"
+  batch_size: 4
+
+postprocess:
+  threshold: 0.5
+  min_area_m2: 200.0
+  simplify_tolerance_m: 1.0
+  class_map:
+    1: "vegetation_loss"
