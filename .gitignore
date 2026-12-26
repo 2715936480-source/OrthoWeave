@@ -32,6 +32,11 @@ dist/
 *.aux.xml
 outputs/
 
+# Frontend dev dependencies & caches (built static assets stay tracked)
+web/node_modules/
+web/.vite/
+web/dist/
+
 # IDE & OS metadata
 .vscode/
 .idea/

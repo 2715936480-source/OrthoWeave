@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import webbrowser
 from pathlib import Path
 from typing import Optional
 
@@ -488,3 +490,55 @@ def doctor_cmd(
     )
     if not report.healthy:
         raise typer.Exit(code=1)
+
+
+@app.command("ui")
+def ui_cmd(
+    host: str = typer.Option(
+        "127.0.0.1",
+        "--host",
+        help="Loopback host interface to bind (default: 127.0.0.1).",
+    ),
+    port: int = typer.Option(
+        8765,
+        "--port",
+        min=0,
+        max=65535,
+        help="Port to bind (auto-probes free port when default 8765 is busy).",
+    ),
+    no_browser: bool = typer.Option(
+        False,
+        "--no-browser",
+        help="Do not automatically open the default system browser.",
+    ),
+) -> None:
+    """Launch the offline-first local graphical workbench in your browser."""
+    from orthoweave.ui.server import create_ui_server
+
+    server = create_ui_server(host=host, port=port, auto_port=(port == 8765))
+    has_static = (server.static_dir / "index.html").is_file()
+    typer.echo(f"OrthoWeave Offline Workbench (v{__version__})")
+    typer.echo("-" * 60)
+    typer.echo(f"  Local URL   : {server.url}")
+    typer.echo(f"  Static UI   : {'READY' if has_static else 'BUILD REQUIRED (web/)'}")
+    typer.echo("  Network Mode: 100% Offline (PROJ network disabled, loopback only)")
+    typer.echo("  Press Ctrl+C to stop the server and clean up active jobs.")
+
+    timer: Optional[threading.Timer] = None
+    if not no_browser:
+        timer = threading.Timer(0.4, lambda: webbrowser.open(server.url))
+        timer.daemon = True
+        timer.start()
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        typer.echo("\nShutting down OrthoWeave Workbench...")
+    finally:
+        if timer is not None:
+            timer.cancel()
+        server.shutdown_gracefully()
+
+
+if __name__ == "__main__":
+    app()
