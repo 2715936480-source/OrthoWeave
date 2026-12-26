@@ -6,7 +6,9 @@ import ast
 import importlib.machinery
 import importlib.util
 import json
+import shutil
 import sys
+import sysconfig
 import types
 from pathlib import Path
 from typing import Any
@@ -106,13 +108,28 @@ def _make_arcpy_stub(
 
 
 def _real_orthoweave_exe() -> Path:
-    scripts_dir = Path(sys.executable).resolve().parent
-    candidates = [
-        scripts_dir / "orthoweave.exe",
-        scripts_dir / "orthoweave",
+    for name in ("orthoweave", "orthoweave.exe"):
+        found = shutil.which(name)
+        if found and Path(found).is_file():
+            return Path(found).resolve()
+
+    candidates: list[Path] = []
+    scripts_path = sysconfig.get_path("scripts")
+    if scripts_path:
+        scripts_cfg_dir = Path(scripts_path)
+        candidates.extend([
+            scripts_cfg_dir / "orthoweave.exe",
+            scripts_cfg_dir / "orthoweave",
+        ])
+
+    exe_dir = Path(sys.executable).resolve().parent
+    candidates.extend([
+        exe_dir / "Scripts" / "orthoweave.exe",
+        exe_dir / "orthoweave.exe",
+        exe_dir / "orthoweave",
         REPO_ROOT / ".venv" / "Scripts" / "orthoweave.exe",
         REPO_ROOT / ".venv" / "bin" / "orthoweave",
-    ]
+    ])
     for cand in candidates:
         if cand.is_file():
             return cand.resolve()

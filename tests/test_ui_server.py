@@ -201,9 +201,16 @@ def test_ui_inspect_and_run_job_e2e(
     out_dir = tmp_path / "ui_run_out"
 
     # CLI help smoke check
-    cli_res = runner.invoke(app, ["ui", "--help"])
+    cli_res = runner.invoke(
+        app,
+        ["ui", "--help"],
+        env={"NO_COLOR": "1", "TERM": "dumb"},
+    )
     assert cli_res.exit_code == 0, cli_res.output
-    assert "--no-browser" in cli_res.stdout
+    clean_help = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", cli_res.stdout)
+    assert "--host" in clean_help
+    assert "--port" in clean_help
+    assert "--no-browser" in clean_help
 
     server = create_ui_server("127.0.0.1", 0)
     with _RunningServer(server) as srv:
