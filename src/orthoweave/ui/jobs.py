@@ -1,4 +1,4 @@
-"""Stdlib subprocess job scheduler with incremental logs and graceful cancellation."""
+"""Stdlib subprocess job scheduler for `run` and `eval` jobs with incremental logs."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ import yaml
 
 from orthoweave.schemas.model_spec import ModelSpec
 
+JobKind = Literal["run", "eval"]
 JobStatus = Literal["running", "succeeded", "failed", "canceled"]
 
 
@@ -35,25 +36,31 @@ def _creation_flags() -> int:
 
 @dataclass
 class JobRecord:
-    """In-memory state for a single background `orthoweave run` subprocess."""
+    """In-memory state for a single background `orthoweave run` or `eval` subprocess."""
 
     job_id: str
+    kind: JobKind
     status: JobStatus
     created_at: str
     started_at: str
     start_monotonic: float
-    model_yaml_path: str
-    t1: str
-    t2: Optional[str]
-    mask1: Optional[str]
-    mask2: Optional[str]
     out_dir: str
     command: list[str]
+    model_yaml_path: Optional[str] = None
+    t1: Optional[str] = None
+    t2: Optional[str] = None
+    mask1: Optional[str] = None
+    mask2: Optional[str] = None
+    pred: Optional[str] = None
+    gt: Optional[str] = None
+    top_k: Optional[int] = None
+    iou_threshold: Optional[float] = None
     finished_at: Optional[str] = None
     end_monotonic: Optional[float] = None
     exit_code: Optional[int] = None
     logs: list[str] = field(default_factory=list)
     manifest: Optional[dict[str, Any]] = None
+    qa_metrics: Optional[dict[str, Any]] = None
     error: Optional[str] = None
     _cancel_requested: bool = False
     _proc: Optional[subprocess.Popen[str]] = None
@@ -67,11 +74,19 @@ class JobRecord:
     def artifacts(self) -> dict[str, str]:
         out = Path(self.out_dir)
         found: dict[str, str] = {}
-        for key, filename in (
-            ("prob_map", "prob_map.tif"),
-            ("result_gpkg", "result.gpkg"),
-            ("run_manifest", "run_manifest.json"),
-        ):
+        mapping = (
+            (
+                ("prob_map", "prob_map.tif"),
+                ("result_gpkg", "result.gpkg"),
+                ("run_manifest", "run_manifest.json"),
+            )
+            if self.kind == "run"
+            else (
+                ("qa_metrics", "qa_metrics.json"),
+                ("qa_report", "qa_report.html"),
+            )
+        )
+        for key, filename in mapping:
             p = out / filename
             if p.is_file():
                 found[key] = str(p)
@@ -80,6 +95,7 @@ class JobRecord:
     def to_summary_dict(self) -> dict[str, Any]:
         return {
             "job_id": self.job_id,
+            "kind": self.kind,
             "status": self.status,
             "created_at": self.created_at,
             "started_at": self.started_at,
@@ -91,27 +107,42 @@ class JobRecord:
             "t2": self.t2,
             "mask1": self.mask1,
             "mask2": self.mask2,
+            "pred": self.pred,
+            "gt": self.gt,
+            "top_k": self.top_k,
+            "iou_threshold": self.iou_threshold,
             "out_dir": self.out_dir,
             "command": list(self.command),
             "log_count": len(self.logs),
             "artifacts": self.artifacts(),
             "manifest": self.manifest,
+            "qa_metrics": self.qa_metrics,
             "error": self.error,
         }
 
 
 class JobManager:
-    """Thread-safe manager for background CLI inference subprocesses."""
+    """Thread-safe manager for background CLI inference & QA evaluation subprocesses."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._jobs: dict[str, JobRecord] = {}
         self._temp_dirs: list[Path] = []
 
-    def _validate_existing_file(self, raw_path: str, label: str) -> Path:
+    def _validate_existing_file(
+        self,
+        raw_path: str,
+        label: str,
+        allowed_exts: Optional[frozenset[str]] = None,
+    ) -> Path:
         if not raw_path or not str(raw_path).strip():
             raise ValueError(f"Missing required path for {label}.")
         p = Path(str(raw_path).strip()).expanduser().resolve()
+        if allowed_exts is not None and p.suffix.lower() not in allowed_exts:
+            raise ValueError(
+                f"Unsupported extension for {label}: '{p.suffix}'. "
+                f"Allowed: {', '.join(sorted(allowed_exts))}."
+            )
         if not p.is_file():
             raise FileNotFoundError(f"{label} file not found: {p}")
         return p
@@ -130,7 +161,6 @@ class JobManager:
                 raise ValueError(
                     f"Model YAML must be a mapping, got {type(parsed).__name__}."
                 )
-            # Pre-validate contract before spawning subprocess for immediate UI feedback.
             ModelSpec.model_validate(parsed)
 
             tmp_dir = Path(tempfile.mkdtemp(prefix="orthoweave_ui_job_"))
@@ -141,10 +171,46 @@ class JobManager:
             return tmp_yaml, tmp_dir
 
         if model_yaml_path is not None and model_yaml_path.strip():
-            resolved = self._validate_existing_file(model_yaml_path, "model YAML")
+            resolved = self._validate_existing_file(
+                model_yaml_path, "model YAML", frozenset({".yaml", ".yml"})
+            )
             return resolved, None
 
         raise ValueError("Provide either 'model_yaml_path' or non-empty 'model_yaml_text'.")
+
+    def _spawn(self, job: JobRecord) -> dict[str, Any]:
+        env = os.environ.copy()
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONUNBUFFERED"] = "1"
+        env["NO_COLOR"] = "1"
+
+        proc = subprocess.Popen(
+            job.command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            env=env,
+            creationflags=_creation_flags(),
+        )
+        job._proc = proc
+
+        reader = threading.Thread(
+            target=self._watch_job,
+            args=(job,),
+            name=f"orthoweave-{job.kind}-{job.job_id}",
+            daemon=True,
+        )
+        job._thread = reader
+
+        with self._lock:
+            self._jobs[job.job_id] = job
+            summary = job.to_summary_dict()
+
+        reader.start()
+        return summary
 
     def start_run_job(
         self,
@@ -158,15 +224,19 @@ class JobManager:
         out_dir: str,
     ) -> dict[str, Any]:
         """Validate inputs and spawn a detached `orthoweave.cli run` subprocess."""
-        t1_path = self._validate_existing_file(t1, "T1 raster")
-        t2_path = self._validate_existing_file(t2, "T2 raster") if t2 and t2.strip() else None
+        t1_path = self._validate_existing_file(t1, "T1 raster", frozenset({".tif", ".tiff"}))
+        t2_path = (
+            self._validate_existing_file(t2, "T2 raster", frozenset({".tif", ".tiff"}))
+            if t2 and t2.strip()
+            else None
+        )
         m1_path = (
-            self._validate_existing_file(mask1, "T1 cloud mask")
+            self._validate_existing_file(mask1, "T1 cloud mask", frozenset({".tif", ".tiff"}))
             if mask1 and mask1.strip()
             else None
         )
         m2_path = (
-            self._validate_existing_file(mask2, "T2 cloud mask")
+            self._validate_existing_file(mask2, "T2 cloud mask", frozenset({".tif", ".tiff"}))
             if mask2 and mask2.strip()
             else None
         )
@@ -196,15 +266,11 @@ class JobManager:
         if m2_path is not None:
             cmd.extend(["--mask2", str(m2_path)])
 
-        env = os.environ.copy()
-        env["PYTHONUTF8"] = "1"
-        env["PYTHONUNBUFFERED"] = "1"
-        env["NO_COLOR"] = "1"
-
         job_id = uuid.uuid4().hex[:12]
         now_iso = _utc_now_iso()
         job = JobRecord(
             job_id=job_id,
+            kind="run",
             status="running",
             created_at=now_iso,
             started_at=now_iso,
@@ -216,37 +282,84 @@ class JobManager:
             mask2=str(m2_path) if m2_path is not None else None,
             out_dir=str(out_path),
             command=cmd,
-            logs=[f"[ui] Job {job_id} started: {' '.join(cmd)}"],
+            logs=[f"[ui] Run job {job_id} started: {' '.join(cmd)}"],
             _temp_dir=temp_dir,
         )
+        return self._spawn(job)
 
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            env=env,
-            creationflags=_creation_flags(),
+    def start_eval_job(
+        self,
+        *,
+        pred: str,
+        gt: str,
+        t1: str,
+        t2: Optional[str] = None,
+        out_dir: str,
+        top_k: int = 6,
+        iou_threshold: float = 0.5,
+    ) -> dict[str, Any]:
+        """Validate inputs and spawn a detached `orthoweave.cli eval` subprocess."""
+        pred_path = self._validate_existing_file(pred, "Pred GPKG", frozenset({".gpkg"}))
+        gt_path = self._validate_existing_file(gt, "GT GPKG", frozenset({".gpkg"}))
+        t1_path = self._validate_existing_file(t1, "T1 raster", frozenset({".tif", ".tiff"}))
+        t2_path = (
+            self._validate_existing_file(t2, "T2 raster", frozenset({".tif", ".tiff"}))
+            if t2 and t2.strip()
+            else None
         )
-        job._proc = proc
+        if not out_dir or not str(out_dir).strip():
+            raise ValueError("Missing required 'out_dir'.")
+        safe_top_k = int(top_k)
+        if safe_top_k < 0:
+            raise ValueError(f"top_k must be >= 0, got {safe_top_k}")
+        safe_iou = float(iou_threshold)
+        if not (0.05 <= safe_iou <= 1.0):
+            raise ValueError(f"iou_threshold must be in [0.05, 1.0], got {safe_iou}")
 
-        reader = threading.Thread(
-            target=self._watch_job,
-            args=(job,),
-            name=f"orthoweave-job-{job_id}",
-            daemon=True,
+        out_path = Path(str(out_dir).strip()).expanduser().resolve()
+        out_path.mkdir(parents=True, exist_ok=True)
+
+        cmd = [
+            sys.executable,
+            "-m",
+            "orthoweave.cli",
+            "eval",
+            "--pred",
+            str(pred_path),
+            "--gt",
+            str(gt_path),
+            "--t1",
+            str(t1_path),
+            "--out",
+            str(out_path),
+            "--top-k",
+            str(safe_top_k),
+            "--iou-threshold",
+            str(safe_iou),
+        ]
+        if t2_path is not None:
+            cmd.extend(["--t2", str(t2_path)])
+
+        job_id = uuid.uuid4().hex[:12]
+        now_iso = _utc_now_iso()
+        job = JobRecord(
+            job_id=job_id,
+            kind="eval",
+            status="running",
+            created_at=now_iso,
+            started_at=now_iso,
+            start_monotonic=time.monotonic(),
+            pred=str(pred_path),
+            gt=str(gt_path),
+            t1=str(t1_path),
+            t2=str(t2_path) if t2_path is not None else None,
+            top_k=safe_top_k,
+            iou_threshold=safe_iou,
+            out_dir=str(out_path),
+            command=cmd,
+            logs=[f"[ui] Eval job {job_id} started: {' '.join(cmd)}"],
         )
-        job._thread = reader
-
-        with self._lock:
-            self._jobs[job_id] = job
-            summary = job.to_summary_dict()
-
-        reader.start()
-        return summary
+        return self._spawn(job)
 
     def _watch_job(self, job: JobRecord) -> None:
         proc = job._proc
@@ -261,13 +374,24 @@ class JobManager:
 
             rc = proc.wait()
             manifest_data: Optional[dict[str, Any]] = None
-            manifest_path = Path(job.out_dir) / "run_manifest.json"
-            if rc == 0 and manifest_path.is_file():
-                try:
-                    manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
-                except Exception as exc:
-                    with self._lock:
-                        job.logs.append(f"[ui] Warning: failed to parse run_manifest.json: {exc}")
+            qa_metrics_data: Optional[dict[str, Any]] = None
+
+            if rc == 0 and job.kind == "run":
+                manifest_path = Path(job.out_dir) / "run_manifest.json"
+                if manifest_path.is_file():
+                    try:
+                        manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+                    except Exception as exc:
+                        with self._lock:
+                            job.logs.append(f"[ui] Warning: failed to parse run_manifest.json: {exc}")
+            elif rc == 0 and job.kind == "eval":
+                qa_path = Path(job.out_dir) / "qa_metrics.json"
+                if qa_path.is_file():
+                    try:
+                        qa_metrics_data = json.loads(qa_path.read_text(encoding="utf-8"))
+                    except Exception as exc:
+                        with self._lock:
+                            job.logs.append(f"[ui] Warning: failed to parse qa_metrics.json: {exc}")
 
             with self._lock:
                 job.exit_code = int(rc)
@@ -279,6 +403,7 @@ class JobManager:
                 elif rc == 0:
                     job.status = "succeeded"
                     job.manifest = manifest_data
+                    job.qa_metrics = qa_metrics_data
                     job.logs.append(f"[ui] Job {job.job_id} completed successfully.")
                 else:
                     job.status = "failed"
@@ -295,13 +420,12 @@ class JobManager:
                     job.error = f"{type(exc).__name__}: {exc}"
                 job.logs.append(f"[ui] Supervisor error: {type(exc).__name__}: {exc}")
 
-    def list_jobs(self) -> list[dict[str, Any]]:
+    def list_jobs(self, *, kind: Optional[JobKind] = None) -> list[dict[str, Any]]:
         with self._lock:
-            items = sorted(
-                self._jobs.values(),
-                key=lambda j: j.created_at,
-                reverse=True,
-            )
+            items = [
+                j for j in self._jobs.values() if kind is None or j.kind == kind
+            ]
+            items.sort(key=lambda j: j.created_at, reverse=True)
             return [j.to_summary_dict() for j in items]
 
     def get_job(self, job_id: str) -> Optional[dict[str, Any]]:
@@ -310,6 +434,18 @@ class JobManager:
             if job is None:
                 return None
             return job.to_summary_dict()
+
+    def get_qa_report_html(self, job_id: str) -> Optional[str]:
+        """Return qa_report.html strictly for a registered eval job's own output directory."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.kind != "eval":
+                return None
+            out_dir = Path(job.out_dir).resolve()
+        report_path = (out_dir / "qa_report.html").resolve()
+        if not report_path.is_relative_to(out_dir) or not report_path.is_file():
+            return None
+        return report_path.read_text(encoding="utf-8")
 
     def get_logs(self, job_id: str, offset: int = 0) -> Optional[dict[str, Any]]:
         safe_offset = max(0, int(offset))
@@ -321,6 +457,7 @@ class JobManager:
             sliced = job.logs[safe_offset:] if safe_offset < total else []
             return {
                 "job_id": job.job_id,
+                "kind": job.kind,
                 "status": job.status,
                 "exit_code": job.exit_code,
                 "elapsed_sec": job.elapsed_sec(),
@@ -330,6 +467,7 @@ class JobManager:
                 "lines": sliced,
                 "artifacts": job.artifacts(),
                 "manifest": job.manifest,
+                "qa_metrics": job.qa_metrics,
                 "error": job.error,
             }
 

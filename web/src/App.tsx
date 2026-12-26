@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import {
   Activity,
+  ClipboardCheck,
+  Eye,
   Layers,
   Moon,
   Satellite,
@@ -11,17 +13,21 @@ import {
 } from "lucide-react";
 import { apiBootstrap, type BootstrapInfo } from "./api/client";
 import { DoctorView } from "./views/DoctorView";
+import { EvalView } from "./views/EvalView";
 import { InspectView } from "./views/InspectView";
 import { ProfilesView } from "./views/ProfilesView";
+import { ResultViewerView, type ViewerTarget } from "./views/ResultViewerView";
 import { RunStudioView } from "./views/RunStudioView";
 
-type NavKey = "doctor" | "profiles" | "inspect" | "run";
+type NavKey = "doctor" | "profiles" | "inspect" | "run" | "viewer" | "eval";
 
 const NAV_ITEMS: { key: NavKey; label: string; icon: typeof Activity }[] = [
   { key: "doctor", label: "总览与环境体检", icon: Activity },
   { key: "profiles", label: "传感器档案库", icon: Satellite },
   { key: "inspect", label: "影像流式体检", icon: ScanSearch },
   { key: "run", label: "推理与编织台", icon: Workflow },
+  { key: "viewer", label: "结果检视 (Viewer)", icon: Eye },
+  { key: "eval", label: "定量质检 (Eval QA)", icon: ClipboardCheck },
 ];
 
 export function App() {
@@ -29,6 +35,12 @@ export function App() {
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [boot, setBoot] = useState<BootstrapInfo | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
+  const [viewerTarget, setViewerTarget] = useState<ViewerTarget | null>(null);
+
+  const openViewerForJob = (jobId: string) => {
+    setViewerTarget({ jobId });
+    setNav("viewer");
+  };
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -73,7 +85,7 @@ export function App() {
         </nav>
 
         <div className="sidebar-foot">
-          <span className="mono">UI Wave 1 · Localhost</span>
+          <span className="mono">UI Wave 2 · Localhost</span>
           <span>零 CDN · 零外部瓦片</span>
           <span>仅监听 127.0.0.1</span>
         </div>
@@ -125,7 +137,14 @@ export function App() {
               {nav === "doctor" && <DoctorView />}
               {nav === "profiles" && <ProfilesView />}
               {nav === "inspect" && <InspectView />}
-              {nav === "run" && <RunStudioView />}
+              {nav === "run" && <RunStudioView onOpenViewer={openViewerForJob} />}
+              {nav === "viewer" && (
+                <ResultViewerView
+                  initialTarget={viewerTarget}
+                  onTargetConsumed={() => setViewerTarget(null)}
+                />
+              )}
+              {nav === "eval" && <EvalView />}
             </>
           )}
         </main>

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import subprocess
 import sys
 import tempfile
@@ -76,6 +77,21 @@ def test_build_offline_bundle_dry_run(tmp_path: Path) -> None:
     doc_text = (out_dir / "OFFLINE_INSTALL.md").read_text(encoding="utf-8")
     assert "--no-index" in doc_text
     assert "SHA256SUMS.txt" in doc_text
+    assert "start_ui.bat" in doc_text
+
+    start_ui_path = out_dir / "start_ui.bat"
+    assert start_ui_path.is_file()
+    start_ui_text = start_ui_path.read_bytes().decode("ascii")
+    assert "install_offline.bat" in start_ui_text
+    assert 'orthoweave.exe" ui' in start_ui_text
+
+    sums_text = (out_dir / "SHA256SUMS.txt").read_text(encoding="utf-8")
+    expected_sha = hashlib.sha256(start_ui_path.read_bytes()).hexdigest()
+    assert f"{expected_sha}  start_ui.bat" in sums_text
+
+    pyproject_text = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert "ui/static/*" in pyproject_text
+    assert "ui/static/**/*" in pyproject_text
 
 
 def test_github_ci_workflow_valid() -> None:

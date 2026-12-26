@@ -23,6 +23,7 @@ from orthoweave.io.inspector import inspect_rasters
 from orthoweave.sensors import list_sensor_profiles
 from orthoweave.ui.fs import list_directory
 from orthoweave.ui.jobs import JobManager
+from orthoweave.ui.preview import render_preview, resolve_result_dir
 
 # Ensure PROJ network lock is strictly off whenever the UI server runs.
 pyproj.network.set_network_enabled(False)
@@ -53,6 +54,7 @@ _EXPLICIT_MIME: dict[str, str] = {
 _JOB_DETAIL_RE = re.compile(r"^/api/jobs/([A-Za-z0-9_-]+)$")
 _JOB_LOGS_RE = re.compile(r"^/api/jobs/([A-Za-z0-9_-]+)/logs$")
 _JOB_CANCEL_RE = re.compile(r"^/api/jobs/([A-Za-z0-9_-]+)/cancel$")
+_JOB_QA_REPORT_RE = re.compile(r"^/api/jobs/([A-Za-z0-9_-]+)/qa-report$")
 
 _FALLBACK_HTML = """<!doctype html>
 <html lang="zh-CN">
@@ -392,7 +394,34 @@ class _OrthoWeaveRequestHandler(BaseHTTPRequestHandler):
             return
 
         if route == "/api/jobs":
-            self._send_json({"jobs": self.server.job_manager.list_jobs()}, no_store=True)
+            kind_filter = query.get("kind", [None])[0]
+            if kind_filter not in (None, "run", "eval"):
+                self._send_error_json(HTTPStatus.BAD_REQUEST, f"Invalid job kind: {kind_filter!r}")
+                return
+            self._send_json(
+                {"jobs": self.server.job_manager.list_jobs(kind=kind_filter)},  # type: ignore[arg-type]
+                no_store=True,
+            )
+            return
+
+        m_qa = _JOB_QA_REPORT_RE.match(route)
+        if m_qa:
+            if not self._check_post_token():
+                return
+            job_id = m_qa.group(1)
+            html_text = self.server.job_manager.get_qa_report_html(job_id)
+            if html_text is None:
+                self._send_error_json(
+                    HTTPStatus.NOT_FOUND,
+                    f"QA report not available for eval job: {job_id}",
+                )
+                return
+            self._send_bytes(
+                html_text.encode("utf-8"),
+                status=200,
+                content_type="text/html; charset=utf-8",
+                extra_headers={"Cache-Control": "no-store"},
+            )
             return
 
         m_logs = _JOB_LOGS_RE.match(route)
@@ -477,6 +506,96 @@ class _OrthoWeaveRequestHandler(BaseHTTPRequestHandler):
                 self._send_error_json(HTTPStatus.NOT_FOUND, str(exc))
                 return
             except (ValidationError, ValueError, OSError) as exc:
+                self._send_error_json(HTTPStatus.BAD_REQUEST, str(exc))
+                return
+            self._send_json({"job_id": job["job_id"], "job": job}, status=200, no_store=True)
+            return
+
+        if route == "/api/preview/render":
+            job_id = body.get("job_id")
+            result_dir = body.get("result_dir")
+            t1_raw = body.get("t1")
+            t2_raw = body.get("t2")
+            prob_raw = body.get("prob_map")
+            gpkg_raw = body.get("gpkg")
+            max_size_raw = body.get("max_size", 1024)
+            try:
+                max_size = int(max_size_raw)
+            except (TypeError, ValueError):
+                self._send_error_json(HTTPStatus.BAD_REQUEST, f"Invalid max_size: {max_size_raw!r}")
+                return
+
+            try:
+                if job_id and str(job_id).strip():
+                    job = self.server.job_manager.get_job(str(job_id).strip())
+                    if job is None:
+                        self._send_error_json(HTTPStatus.NOT_FOUND, f"Job not found: {job_id}")
+                        return
+                    if job.get("kind") != "run":
+                        self._send_error_json(
+                            HTTPStatus.BAD_REQUEST,
+                            f"Job '{job_id}' is not a run job.",
+                        )
+                        return
+                    arts = job.get("artifacts") or {}
+                    t1_raw = t1_raw or job.get("t1")
+                    t2_raw = t2_raw or job.get("t2")
+                    prob_raw = prob_raw or arts.get("prob_map")
+                    gpkg_raw = gpkg_raw or arts.get("result_gpkg")
+                elif result_dir and str(result_dir).strip():
+                    resolved = resolve_result_dir(str(result_dir).strip())
+                    t1_raw = t1_raw or (str(resolved["t1"]) if resolved["t1"] else None)
+                    t2_raw = t2_raw or (str(resolved["t2"]) if resolved["t2"] else None)
+                    prob_raw = prob_raw or (str(resolved["prob_map"]) if resolved["prob_map"] else None)
+                    gpkg_raw = gpkg_raw or (str(resolved["gpkg"]) if resolved["gpkg"] else None)
+
+                payload = render_preview(
+                    t1_path=t1_raw,
+                    t2_path=t2_raw,
+                    prob_map_path=prob_raw,
+                    gpkg_path=gpkg_raw,
+                    max_size=max_size,
+                )
+            except FileNotFoundError as exc:
+                self._send_error_json(HTTPStatus.NOT_FOUND, str(exc))
+                return
+            except (RasterioIOError, ValueError, OSError) as exc:
+                self._send_error_json(HTTPStatus.BAD_REQUEST, str(exc))
+                return
+            self._send_json(payload, status=200, no_store=True)
+            return
+
+        if route == "/api/jobs/eval":
+            pred_raw = body.get("pred")
+            gt_raw = body.get("gt")
+            t1_raw = body.get("t1")
+            out_raw = body.get("out_dir")
+            for field_name, val in (
+                ("pred", pred_raw),
+                ("gt", gt_raw),
+                ("t1", t1_raw),
+                ("out_dir", out_raw),
+            ):
+                if not val or not str(val).strip():
+                    self._send_error_json(
+                        HTTPStatus.BAD_REQUEST,
+                        f"Missing required field '{field_name}'.",
+                    )
+                    return
+            try:
+                job = self.server.job_manager.start_eval_job(
+                    pred=str(pred_raw),
+                    gt=str(gt_raw),
+                    t1=str(t1_raw),
+                    t2=body.get("t2"),
+                    out_dir=str(out_raw),
+                    top_k=int(body.get("top_k", 6)),
+                    iou_threshold=float(body.get("iou_threshold", 0.5)),
+                )
+            except FileNotFoundError as exc:
+                self._send_error_json(HTTPStatus.NOT_FOUND, str(exc))
+                return
+            except (ValidationError, ValueError, OSError, TypeError) as exc:
                 self._send_error_json(HTTPStatus.BAD_REQUEST, str(exc))
                 return
             self._send_json({"job_id": job["job_id"], "job": job}, status=200, no_store=True)

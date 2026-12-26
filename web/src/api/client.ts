@@ -175,31 +175,88 @@ export interface RunManifest {
   outputs: Record<string, string>;
 }
 
+export type JobKind = "run" | "eval";
 export type JobStatus = "running" | "succeeded" | "failed" | "canceled";
+
+export interface QAConfusionMatrix {
+  tp: number;
+  fp: number;
+  fn: number;
+  tn: number;
+}
+
+export interface QAPixelMetrics {
+  user_accuracy: number;
+  producer_accuracy: number;
+  precision: number;
+  recall: number;
+  iou: number;
+  f1_score: number;
+  overall_accuracy: number;
+  kappa: number;
+}
+
+export interface QAObjectMetrics {
+  iou_threshold: number;
+  pred_count: number;
+  gt_count: number;
+  matched_tp: number;
+  fp_count: number;
+  fn_count: number;
+  precision: number;
+  recall: number;
+  f1_score: number;
+}
+
+export interface QAReportMetrics {
+  schema_version: string;
+  engine_version: string;
+  mode: "single" | "pair";
+  pred_path: string;
+  gt_path: string;
+  t1_path: string;
+  t2_path: string | null;
+  reference_crs: string;
+  evaluation_shape: [number, number];
+  valid_pixels: number;
+  excluded_nodata_pixels: number;
+  confusion_matrix: QAConfusionMatrix;
+  pixel_metrics: QAPixelMetrics;
+  object_metrics: QAObjectMetrics;
+  top_fp_patches: { rank: number; error_type: "FP" | "FN"; area_m2: number }[];
+  top_fn_patches: { rank: number; error_type: "FP" | "FN"; area_m2: number }[];
+}
 
 export interface JobSummary {
   job_id: string;
+  kind: JobKind;
   status: JobStatus;
   created_at: string;
   started_at: string;
   finished_at: string | null;
   elapsed_sec: number;
   exit_code: number | null;
-  model_yaml_path: string;
-  t1: string;
+  model_yaml_path: string | null;
+  t1: string | null;
   t2: string | null;
   mask1: string | null;
   mask2: string | null;
+  pred: string | null;
+  gt: string | null;
+  top_k: number | null;
+  iou_threshold: number | null;
   out_dir: string;
   command: string[];
   log_count: number;
   artifacts: Record<string, string>;
   manifest: RunManifest | null;
+  qa_metrics: QAReportMetrics | null;
   error: string | null;
 }
 
 export interface JobLogsResponse {
   job_id: string;
+  kind: JobKind;
   status: JobStatus;
   exit_code: number | null;
   elapsed_sec: number;
@@ -209,6 +266,7 @@ export interface JobLogsResponse {
   lines: string[];
   artifacts: Record<string, string>;
   manifest: RunManifest | null;
+  qa_metrics: QAReportMetrics | null;
   error: string | null;
 }
 
@@ -220,6 +278,66 @@ export interface RunJobRequest {
   mask1?: string;
   mask2?: string;
   out_dir: string;
+}
+
+export interface EvalJobRequest {
+  pred: string;
+  gt: string;
+  t1: string;
+  t2?: string;
+  out_dir: string;
+  top_k?: number;
+  iou_threshold?: number;
+}
+
+export interface PreviewPatch {
+  id: number;
+  area_m2: number;
+  mean_prob: number | null;
+  max_prob: number | null;
+  centroid_lon: number | null;
+  centroid_lat: number | null;
+  bbox_norm: [number, number, number, number];
+  rings_norm: [number, number][][];
+}
+
+export interface PreviewResponse {
+  width: number;
+  height: number;
+  source_width: number;
+  source_height: number;
+  crs: string;
+  bounds: [number, number, number, number];
+  sources: {
+    t1: string | null;
+    t2: string | null;
+    prob_map: string | null;
+    gpkg: string | null;
+  };
+  t1_png: string | null;
+  t2_png: string | null;
+  prob_png: string | null;
+  prob_stats: {
+    valid_ratio: number;
+    nodata_ratio: number;
+    mean_prob: number;
+    max_prob: number;
+  } | null;
+  total_patches: number;
+  total_area_m2: number;
+  patches_truncated: boolean;
+  max_preview_patches: number;
+  patches: PreviewPatch[];
+}
+
+export interface PreviewRequest {
+  job_id?: string;
+  result_dir?: string;
+  t1?: string;
+  t2?: string;
+  prob_map?: string;
+  gpkg?: string;
+  max_size?: number;
 }
 
 const TOKEN_HEADER = "X-OrthoWeave-Token";
@@ -308,8 +426,13 @@ export function startRunJob(req: RunJobRequest): Promise<{ job_id: string; job: 
   return apiPost<{ job_id: string; job: JobSummary }>("/api/jobs/run", req);
 }
 
-export async function fetchJobs(): Promise<JobSummary[]> {
-  const data = await apiGet<{ jobs: JobSummary[] }>("/api/jobs");
+export function startEvalJob(req: EvalJobRequest): Promise<{ job_id: string; job: JobSummary }> {
+  return apiPost<{ job_id: string; job: JobSummary }>("/api/jobs/eval", req);
+}
+
+export async function fetchJobs(kind?: JobKind): Promise<JobSummary[]> {
+  const url = kind ? `/api/jobs?kind=${kind}` : "/api/jobs";
+  const data = await apiGet<{ jobs: JobSummary[] }>(url);
   return data.jobs;
 }
 
@@ -319,4 +442,22 @@ export function fetchJobLogs(jobId: string, offset: number): Promise<JobLogsResp
 
 export function cancelJob(jobId: string): Promise<{ job: JobSummary }> {
   return apiPost<{ job: JobSummary }>(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {});
+}
+
+export function renderPreview(req: PreviewRequest): Promise<PreviewResponse> {
+  return apiPost<PreviewResponse>("/api/preview/render", req);
+}
+
+export async function fetchQaReportHtml(jobId: string): Promise<string> {
+  if (!sessionToken) {
+    await apiBootstrap();
+  }
+  const resp = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/qa-report`, {
+    cache: "no-store",
+    headers: { [TOKEN_HEADER]: sessionToken ?? "" },
+  });
+  if (!resp.ok) {
+    throw new Error(await parseError(resp));
+  }
+  return resp.text();
 }

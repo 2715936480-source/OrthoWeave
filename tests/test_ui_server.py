@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import threading
@@ -11,6 +12,12 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Optional
 
+import numpy as np
+import pyogrio.raw
+import rasterio
+import shapely
+from rasterio.transform import from_origin
+from shapely.geometry import box
 from typer.testing import CliRunner
 
 from orthoweave import __version__
@@ -262,3 +269,248 @@ def test_ui_inspect_and_run_job_e2e(
         assert (out_dir / "prob_map.tif").is_file()
         assert (out_dir / "result.gpkg").is_file()
         assert (out_dir / "run_manifest.json").is_file()
+
+
+def _assert_valid_png_data_uri(uri: Any) -> None:
+    assert isinstance(uri, str) and uri.startswith("data:image/png;base64,")
+    raw_png = base64.b64decode(uri.split(",", 1)[1])
+    assert raw_png[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def _write_eval_gpkg(path: Path, polys: list[Any], crs: str) -> Path:
+    geoms_wkb = shapely.to_wkb(np.array(polys, dtype=object))
+    ids = np.arange(1, len(polys) + 1, dtype=np.int64)
+    pyogrio.raw.write(
+        path,
+        geoms_wkb,
+        [ids],
+        ["id"],
+        layer="detections",
+        driver="GPKG",
+        geometry_type="MultiPolygon",
+        crs=crs,
+        promote_to_multi=True,
+    )
+    return path
+
+
+def _poll_job_to_done(srv: _RunningServer, job_id: str, timeout_sec: float = 60.0) -> tuple[dict[str, Any], list[str]]:
+    offset = 0
+    lines: list[str] = []
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        st, _, raw = _http_request(f"{srv.url}/api/jobs/{job_id}/logs?offset={offset}")
+        assert st == 200
+        payload = json.loads(raw.decode("utf-8"))
+        lines.extend(payload["lines"])
+        offset = int(payload["next_offset"])
+        if payload["status"] != "running":
+            return payload, lines
+        time.sleep(0.15)
+    raise AssertionError(f"Job {job_id} timed out after {timeout_sec}s")
+
+
+def test_ui_preview_render_e2e(
+    aligned_utm_pair: tuple[Path, Path],
+    tmp_path: Path,
+) -> None:
+    t1, t2 = aligned_utm_pair
+    out_dir = tmp_path / "preview_run_out"
+    server = create_ui_server("127.0.0.1", 0)
+    with _RunningServer(server) as srv:
+        st, _, raw = _http_request(f"{srv.url}/api/bootstrap")
+        assert st == 200
+        auth = {TOKEN_HEADER: json.loads(raw.decode("utf-8"))["token"]}
+
+        # Missing token rejected
+        st_unauth, _, _ = _http_request(
+            f"{srv.url}/api/preview/render",
+            method="POST",
+            json_body={"t1": str(t1)},
+        )
+        assert st_unauth == 403
+
+        # Disallowed file extension rejected
+        bad_file = tmp_path / "not_a_raster.exe"
+        bad_file.write_bytes(b"nope")
+        st_bad, _, _ = _http_request(
+            f"{srv.url}/api/preview/render",
+            method="POST",
+            json_body={"t1": str(bad_file)},
+            headers=auth,
+        )
+        assert st_bad == 400
+
+        # Run real bi-temporal job to produce prob_map.tif & result.gpkg
+        st, _, raw = _http_request(
+            f"{srv.url}/api/jobs/run",
+            method="POST",
+            json_body={
+                "model_yaml_text": SAMPLE_YAML.read_text(encoding="utf-8"),
+                "t1": str(t1),
+                "t2": str(t2),
+                "out_dir": str(out_dir),
+            },
+            headers=auth,
+        )
+        assert st == 200
+        run_job_id = json.loads(raw.decode("utf-8"))["job_id"]
+        final_run, logs = _poll_job_to_done(srv, run_job_id)
+        assert final_run["status"] == "succeeded", "\n".join(logs)
+
+        # Render preview via job_id
+        st, _, raw = _http_request(
+            f"{srv.url}/api/preview/render",
+            method="POST",
+            json_body={"job_id": run_job_id, "max_size": 512},
+            headers=auth,
+        )
+        assert st == 200, raw.decode("utf-8", errors="replace")
+        pv = json.loads(raw.decode("utf-8"))
+        assert max(pv["width"], pv["height"]) <= 512
+        _assert_valid_png_data_uri(pv["t1_png"])
+        _assert_valid_png_data_uri(pv["t2_png"])
+        _assert_valid_png_data_uri(pv["prob_png"])
+        assert pv["prob_stats"] is not None
+        assert pv["total_patches"] >= 1
+        assert len(pv["patches"]) == min(pv["total_patches"], pv["max_preview_patches"])
+        for patch in pv["patches"]:
+            bx0, by0, bx1, by1 = patch["bbox_norm"]
+            assert 0.0 <= bx0 <= bx1 <= 1.0
+            assert 0.0 <= by0 <= by1 <= 1.0
+            assert len(patch["rings_norm"]) >= 1
+            for ring in patch["rings_norm"]:
+                assert len(ring) >= 3
+                for px, py in ring:
+                    assert 0.0 <= px <= 1.0
+                    assert 0.0 <= py <= 1.0
+
+        # Render preview via result_dir (manifest auto-discovery)
+        st2, _, raw2 = _http_request(
+            f"{srv.url}/api/preview/render",
+            method="POST",
+            json_body={"result_dir": str(out_dir), "max_size": 256},
+            headers=auth,
+        )
+        assert st2 == 200, raw2.decode("utf-8", errors="replace")
+        pv2 = json.loads(raw2.decode("utf-8"))
+        assert max(pv2["width"], pv2["height"]) <= 256
+        _assert_valid_png_data_uri(pv2["t1_png"])
+        _assert_valid_png_data_uri(pv2["prob_png"])
+
+        # Non-eval job cannot serve qa-report
+        st_qa_404, _, _ = _http_request(
+            f"{srv.url}/api/jobs/{run_job_id}/qa-report",
+            headers=auth,
+        )
+        assert st_qa_404 == 404
+
+
+def test_ui_eval_job_and_qa_report_e2e(tmp_path: Path) -> None:
+    size = 128
+    tf = from_origin(500000.0, 3401280.0, 10.0, 10.0)
+    rng = np.random.default_rng(11)
+    t1 = tmp_path / "eval_t1.tif"
+    t2 = tmp_path / "eval_t2.tif"
+    for p in (t1, t2):
+        arr = rng.integers(300, 2800, size=(4, size, size), dtype=np.uint16)
+        with rasterio.open(
+            p,
+            "w",
+            driver="GTiff",
+            height=size,
+            width=size,
+            count=4,
+            dtype="uint16",
+            crs="EPSG:32650",
+            transform=tf,
+            nodata=0,
+            tiled=True,
+            blockxsize=64,
+            blockysize=64,
+        ) as dst:
+            dst.write(arr)
+
+    def _pbox(c0: int, r0: int, c1: int, r1: int) -> shapely.Polygon:
+        x0, y0 = tf @ (c0, r0)
+        x1, y1 = tf @ (c1, r1)
+        return box(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+
+    gt_gpkg = _write_eval_gpkg(
+        tmp_path / "gt.gpkg",
+        [_pbox(20, 20, 50, 50), _pbox(75, 75, 100, 100)],
+        "EPSG:32650",
+    )
+    pred_gpkg = _write_eval_gpkg(
+        tmp_path / "pred.gpkg",
+        [_pbox(25, 20, 50, 50), _pbox(10, 80, 30, 100)],
+        "EPSG:32650",
+    )
+    eval_out = tmp_path / "qa_out"
+
+    server = create_ui_server("127.0.0.1", 0)
+    with _RunningServer(server) as srv:
+        st, _, raw = _http_request(f"{srv.url}/api/bootstrap")
+        assert st == 200
+        auth = {TOKEN_HEADER: json.loads(raw.decode("utf-8"))["token"]}
+
+        # Unauthenticated POST /api/jobs/eval rejected
+        st_unauth, _, _ = _http_request(
+            f"{srv.url}/api/jobs/eval",
+            method="POST",
+            json_body={
+                "pred": str(pred_gpkg),
+                "gt": str(gt_gpkg),
+                "t1": str(t1),
+                "out_dir": str(eval_out),
+            },
+        )
+        assert st_unauth == 403
+
+        # Start real eval job
+        st, _, raw = _http_request(
+            f"{srv.url}/api/jobs/eval",
+            method="POST",
+            json_body={
+                "pred": str(pred_gpkg),
+                "gt": str(gt_gpkg),
+                "t1": str(t1),
+                "t2": str(t2),
+                "out_dir": str(eval_out),
+                "top_k": 4,
+                "iou_threshold": 0.5,
+            },
+            headers=auth,
+        )
+        assert st == 200, raw.decode("utf-8", errors="replace")
+        eval_job_id = json.loads(raw.decode("utf-8"))["job_id"]
+        final_eval, logs = _poll_job_to_done(srv, eval_job_id)
+        assert final_eval["status"] == "succeeded", "\n".join(logs)
+        assert final_eval["exit_code"] == 0
+        assert final_eval["qa_metrics"] is not None
+        assert final_eval["qa_metrics"]["object_metrics"]["matched_tp"] == 1
+        assert (eval_out / "qa_metrics.json").is_file()
+        assert (eval_out / "qa_report.html").is_file()
+
+        # qa-report rejects missing token with 403
+        st_no_tok, _, _ = _http_request(f"{srv.url}/api/jobs/{eval_job_id}/qa-report")
+        assert st_no_tok == 403
+
+        # qa-report returns offline HTML with embedded PNG chips when authorized
+        st_ok, headers_ok, raw_html = _http_request(
+            f"{srv.url}/api/jobs/{eval_job_id}/qa-report",
+            headers=auth,
+        )
+        assert st_ok == 200
+        assert "text/html" in headers_ok.get("content-type", "").lower()
+        html_text = raw_html.decode("utf-8")
+        assert "data:image/png;base64," in html_text
+        assert "http://" not in html_text.lower()
+        assert "https://" not in html_text.lower()
+
+        # Nonexistent job returns 404
+        st_404, _, _ = _http_request(
+            f"{srv.url}/api/jobs/no-such-job/qa-report",
+            headers=auth,
+        )
+        assert st_404 == 404

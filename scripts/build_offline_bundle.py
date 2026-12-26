@@ -82,6 +82,19 @@ if not exist ".venv\\Scripts\\orthoweave.exe" (
 endlocal
 """
 
+START_UI_BAT = """@echo off
+setlocal
+if not exist ".venv\\Scripts\\orthoweave.exe" (
+    echo [ERROR] OrthoWeave is not installed yet.
+    echo Please double-click install_offline.bat first to set up .venv offline.
+    pause
+    exit /b 1
+)
+echo [OrthoWeave] Starting Offline Local Workbench...
+".venv\\Scripts\\orthoweave.exe" ui %*
+endlocal
+"""
+
 OFFLINE_INSTALL_MD = """# OrthoWeave Windows 离线内网安装指南
 
 本目录为 **OrthoWeave (`{version}`)** Windows x64 断网内网自包含安装包，包含本体及全部运行时预编译 Wheel，安装与运行全程 **100% 离线**。
@@ -91,6 +104,7 @@ OFFLINE_INSTALL_MD = """# OrthoWeave Windows 离线内网安装指南
 - `wheels/`：`orthoweave` 与全部运行时依赖（`rasterio`, `pyproj`, `shapely`, `pyogrio`, `onnxruntime`, `pillow`, `pydantic`, `typer`, `numpy`, `pyyaml` 及传递依赖）的预编译 `.whl` 文件。
 - `SHA256SUMS.txt`：所有 `.whl` 文件的 SHA-256 校验哈希。
 - `install_offline.bat`：一键离线安装脚本（检查 Python 3.10+ → 创建 `.venv` → 强制 `--no-index --find-links=wheels` 安装 → 自动运行 `orthoweave doctor`）。
+- `start_ui.bat`：一键启动本地离线图形工作台（`orthoweave ui`）并自动打开系统浏览器。
 - `run_doctor.bat`：随时运行离线环境与微缩端到端自检。
 
 ## 安装步骤（目标断网机）
@@ -105,11 +119,12 @@ OFFLINE_INSTALL_MD = """# OrthoWeave Windows 离线内网安装指南
    ```cmd
    install_offline.bat
    ```
-4. 安装完成后，使用以下命令调用引擎：
+4. 安装完成后，可直接双击 **`start_ui.bat`** 启动本地离线图形工作台，或使用以下命令调用 CLI：
    ```cmd
    .\\.venv\\Scripts\\orthoweave.exe --version
    .\\.venv\\Scripts\\orthoweave.exe doctor
    .\\.venv\\Scripts\\orthoweave.exe profiles
+   .\\.venv\\Scripts\\orthoweave.exe ui
    ```
 
 ## 常见排障
@@ -186,6 +201,14 @@ def build_bundle(
         if proc.returncode != 0:
             raise RuntimeError(f"pip wheel failed with exit code {proc.returncode}")
 
+    _write_crlf(out_dir / "install_offline.bat", INSTALL_BAT)
+    _write_crlf(out_dir / "run_doctor.bat", RUN_DOCTOR_BAT)
+    _write_crlf(out_dir / "start_ui.bat", START_UI_BAT)
+    (out_dir / "OFFLINE_INSTALL.md").write_text(
+        OFFLINE_INSTALL_MD.format(version=_read_package_version()),
+        encoding="utf-8",
+    )
+
     whl_files = sorted(wheels_out.glob("*.whl"), key=lambda p: p.name.lower())
     sums_lines: list[str] = []
     total_bytes = 0
@@ -193,20 +216,16 @@ def build_bundle(
         total_bytes += whl.stat().st_size
         sums_lines.append(f"{_sha256_file(whl)}  wheels/{whl.name}")
 
+    script_names = ("install_offline.bat", "run_doctor.bat", "start_ui.bat")
+    for name in script_names:
+        script_path = out_dir / name
+        total_bytes += script_path.stat().st_size
+        sums_lines.append(f"{_sha256_file(script_path)}  {name}")
+
     sums_path = out_dir / "SHA256SUMS.txt"
-    if sums_lines:
-        sums_path.write_text("\n".join(sums_lines) + "\n", encoding="utf-8")
-    else:
-        sums_path.write_text("# dry-run: no wheels built\n", encoding="utf-8")
+    sums_path.write_text("\n".join(sums_lines) + "\n", encoding="utf-8")
 
-    _write_crlf(out_dir / "install_offline.bat", INSTALL_BAT)
-    _write_crlf(out_dir / "run_doctor.bat", RUN_DOCTOR_BAT)
-    (out_dir / "OFFLINE_INSTALL.md").write_text(
-        OFFLINE_INSTALL_MD.format(version=_read_package_version()),
-        encoding="utf-8",
-    )
-
-    for name in ("install_offline.bat", "run_doctor.bat", "OFFLINE_INSTALL.md", "SHA256SUMS.txt"):
+    for name in ("OFFLINE_INSTALL.md", "SHA256SUMS.txt"):
         total_bytes += (out_dir / name).stat().st_size
 
     zip_path: Path | None = None

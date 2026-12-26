@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FolderOpen, Play, Square, Terminal, Workflow } from "lucide-react";
+import { Eye, FolderOpen, Play, Square, Terminal, Workflow } from "lucide-react";
 import {
   cancelJob,
   fetchJobLogs,
@@ -28,7 +28,11 @@ function statusBadge(status: JobStatus): { cls: string; text: string } {
   }
 }
 
-export function RunStudioView() {
+export function RunStudioView({
+  onOpenViewer,
+}: {
+  onOpenViewer?: (jobId: string) => void;
+}) {
   const [presets, setPresets] = useState<PresetItem[]>([]);
   const [selectedPresetId, setSelectedPresetId] = useState("");
   const [yamlMode, setYamlMode] = useState<"editor" | "file">("editor");
@@ -58,7 +62,7 @@ export function RunStudioView() {
 
   const refreshJobs = useCallback(async () => {
     try {
-      setJobs(await fetchJobs());
+      setJobs(await fetchJobs("run"));
     } catch {
       // ignore transient polling failure
     }
@@ -388,7 +392,19 @@ export function RunStudioView() {
         <div className="panel">
           <div className="panel-head">
             <div className="panel-title">run_manifest.json 关键结果摘要</div>
-            <span className="badge badge-ok mono">run_id={manifest.run_id}</span>
+            <div className="field-row">
+              <span className="badge badge-ok mono">run_id={manifest.run_id}</span>
+              {activeJobId && activeStatus === "succeeded" && onOpenViewer && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => onOpenViewer(activeJobId)}
+                >
+                  <Eye size={13} />
+                  <span>打开视觉检视</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="kpi-grid" style={{ marginBottom: 14 }}>
@@ -484,9 +500,21 @@ export function RunStudioView() {
                         {j.out_dir}
                       </td>
                       <td>
-                        <button type="button" className="btn btn-sm" onClick={() => selectJob(j)}>
-                          查看日志
-                        </button>
+                        <div className="field-row" style={{ gap: 6 }}>
+                          <button type="button" className="btn btn-sm" onClick={() => selectJob(j)}>
+                            查看日志
+                          </button>
+                          {j.status === "succeeded" && onOpenViewer && (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-primary"
+                              onClick={() => onOpenViewer(j.job_id)}
+                            >
+                              <Eye size={12} />
+                              <span>检视</span>
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
