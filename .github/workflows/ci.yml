@@ -16,18 +16,18 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
 
       - name: Install OrthoWeave with dev extras
         run: python -m pip install -e ".[dev]"
 
-      - name: Run pytest suite (strict warnings)
-        run: python -m pytest -v -W error::DeprecationWarning -W error::PendingDeprecationWarning
+      - name: Run pytest suite (strict warnings via pyproject.toml)
+        run: python -m pytest -v
 
       - name: Verify CLI version
         run: orthoweave --version
