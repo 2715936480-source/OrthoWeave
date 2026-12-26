@@ -13,6 +13,7 @@ from rasterio.enums import Resampling
 from rasterio.transform import from_bounds, from_origin
 from typer.testing import CliRunner
 
+from orthoweave import __version__
 from orthoweave.cli import app
 from orthoweave.io.aligner import ZeroOverlapError, open_aligned_view
 from orthoweave.io.exporter import GPKG_FIELDS
@@ -168,7 +169,7 @@ def test_e2e_heterogeneous_crs_cli_run(tmp_path: Path) -> None:
 
     # Check RunManifest contract.
     manifest = RunManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
-    assert manifest.engine_version == "0.1.0-dev"
+    assert manifest.engine_version == __version__
     assert manifest.status == "completed"
     assert "t1" in manifest.input_sha256 and "t2" in manifest.input_sha256
     assert manifest.working_crs == "EPSG:32650"

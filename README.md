@@ -1,4 +1,4 @@
-# OrthoWeave (`0.1.0-dev`)
+# OrthoWeave (`0.1.0`)
 
 **离线优先的遥感大影像 BYOM（自带模型）流式推理、无缝编织与定量质检核心引擎。**
 
@@ -116,4 +116,4 @@ postprocess:
 
 - [docs/ARCHITECTURE_DECISIONS.md](docs/ARCHITECTURE_DECISIONS.md)：6 项核心架构决策记录（ADR-01 ~ ADR-06）
 - [CHANGELOG.md](CHANGELOG.md)：版本变更记录（Keep a Changelog）
-- [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md)：`0.1.0-dev` → `v0.1.0` 手动发版核对清单
+- [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md)：手动发版核对清单

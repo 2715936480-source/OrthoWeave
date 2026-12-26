@@ -10,6 +10,7 @@ from pathlib import Path
 import yaml
 from typer.testing import CliRunner
 
+from orthoweave import __version__
 from orthoweave.cli import app
 from orthoweave.schemas.doctor import DoctorReport
 
@@ -33,7 +34,7 @@ def test_cli_doctor_text_and_json() -> None:
     res_json = runner.invoke(app, ["doctor", "--json"])
     assert res_json.exit_code == 0, res_json.output
     report = DoctorReport.model_validate_json(res_json.stdout)
-    assert report.engine_version == "0.1.0-dev"
+    assert report.engine_version == __version__
     assert report.healthy is True
     assert report.proj_network_enabled is False
     assert report.smoke_test_passed is True
@@ -67,6 +68,7 @@ def test_build_offline_bundle_dry_run(tmp_path: Path) -> None:
     # Must be strictly pure ASCII to avoid Windows GBK/UTF-8 mojibake.
     install_text = raw_bytes.decode("ascii")
     assert "--no-index" in install_text
+    assert "--pre" not in install_text
     assert "--find-links=wheels" in install_text
     assert "orthoweave" in install_text
     assert "doctor" in install_text

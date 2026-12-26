@@ -164,7 +164,7 @@ def test_run_manifest_and_inspect_report_round_trip() -> None:
         is_cog_like=True,
     )
     report = InspectReport(mode="single", t1=summary)
-    assert report.engine_version == "0.1.0-dev" == __version__
+    assert report.engine_version == __version__
 
     manifest = RunManifest(
         run_id="run-001",
@@ -174,6 +174,6 @@ def test_run_manifest_and_inspect_report_round_trip() -> None:
     )
     raw = manifest.model_dump_json()
     restored = RunManifest.model_validate_json(raw)
-    assert restored.engine_version == "0.1.0-dev"
+    assert restored.engine_version == __version__
     assert restored.inspect_report is not None
     assert restored.inspect_report.t1.epsg == 32650

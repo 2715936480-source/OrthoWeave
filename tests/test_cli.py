@@ -6,6 +6,7 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
+from orthoweave import __version__
 from orthoweave.cli import app
 from orthoweave.schemas import InspectReport
 
@@ -15,7 +16,7 @@ runner = CliRunner()
 def test_cli_version() -> None:
     result = runner.invoke(app, ["--version"])
     assert result.exit_code == 0
-    assert "orthoweave 0.1.0-dev" in result.stdout
+    assert f"orthoweave {__version__}" in result.stdout
 
 
 def test_cli_inspect_single_text(aligned_utm_pair: tuple[Path, Path]) -> None:
@@ -34,7 +35,7 @@ def test_cli_inspect_single_json(aligned_utm_pair: tuple[Path, Path]) -> None:
     report = InspectReport.model_validate_json(result.stdout)
     assert report.mode == "single"
     assert report.t1.epsg == 32650
-    assert report.engine_version == "0.1.0-dev"
+    assert report.engine_version == __version__
 
 
 def test_cli_inspect_pair_dirty_json(

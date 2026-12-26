@@ -4,9 +4,12 @@ All notable changes to **OrthoWeave** will be documented in this file.
 
 The format is based on Keep a Changelog, and this project adheres to Semantic Versioning.
 
-## [Unreleased] - `0.1.0-dev`
+## [Unreleased]
+
+## [0.1.0] - 2026-12-26
 
 ### Added
+
 - **Phase 0（骨架与流式体检）**：
   - 标准 `src/orthoweave/` 分层工程骨架、`pyproject.toml`（仅使用 Windows 预编译 Wheel）与 `.gitignore`。
   - Pydantic v2 强校验配置契约：`ModelSpec`、`RunManifest`、`InspectReport`。

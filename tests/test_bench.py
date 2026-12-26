@@ -7,6 +7,7 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
+from orthoweave import __version__
 from orthoweave.cli import app
 from orthoweave.schemas.bench import BenchReport
 
@@ -36,7 +37,7 @@ def test_cli_bench_json_and_cleanup() -> None:
     )
     assert res.exit_code == 0, res.output
     report = BenchReport.model_validate_json(res.stdout)
-    assert report.engine_version == "0.1.0-dev"
+    assert report.engine_version == __version__
     assert report.image_size == (512, 512)
     assert report.total_pixels == 512 * 512
     assert report.skipped_empty_tiles >= 1

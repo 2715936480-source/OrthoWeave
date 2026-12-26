@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 import rasterio
 
+from orthoweave import __version__
 from orthoweave.io.inspector import inspect_rasters, inspect_single_raster
 
 
@@ -16,7 +17,7 @@ def test_single_aligned_utm(aligned_utm_pair: tuple[Path, Path]) -> None:
     report = inspect_rasters(t1)
 
     assert report.mode == "single"
-    assert report.engine_version == "0.1.0-dev"
+    assert report.engine_version == __version__
     assert report.highest_severity == "ok"
 
     s = report.t1

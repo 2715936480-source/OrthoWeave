@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 import shutil
 import subprocess
 import sys
@@ -52,7 +53,7 @@ if not exist ".venv\\Scripts\\python.exe" (
 )
 
 echo [2/3] Installing orthoweave offline from local wheels...
-".venv\\Scripts\\python.exe" -m pip install --no-index --find-links=wheels --pre orthoweave
+".venv\\Scripts\\python.exe" -m pip install --no-index --find-links=wheels orthoweave
 if errorlevel 1 (
     echo [ERROR] Offline pip install failed.
     exit /b 1
@@ -83,7 +84,7 @@ endlocal
 
 OFFLINE_INSTALL_MD = """# OrthoWeave Windows 离线内网安装指南
 
-本目录为 **OrthoWeave (`0.1.0-dev`)** Windows x64 断网内网自包含安装包，包含本体及全部运行时预编译 Wheel，安装与运行全程 **100% 离线**。
+本目录为 **OrthoWeave (`{version}`)** Windows x64 断网内网自包含安装包，包含本体及全部运行时预编译 Wheel，安装与运行全程 **100% 离线**。
 
 ## 目录结构
 
@@ -123,6 +124,18 @@ OFFLINE_INSTALL_MD = """# OrthoWeave Windows 离线内网安装指南
   ```
 - **需要 GPU 或自定义后端**：本离线包默认附带 `CPUExecutionProvider`，保证任意 Windows x64 机器开箱即用。
 """
+
+
+def _read_package_version() -> str:
+    init_file = REPO_ROOT / "src" / "orthoweave" / "__init__.py"
+    try:
+        text = init_file.read_text(encoding="utf-8")
+        match = re.search(r'__version__\s*=\s*["\']([^"\']+)["\']', text)
+        if match:
+            return match.group(1)
+    except OSError:
+        pass
+    return "0.1.0"
 
 
 def _sha256_file(path: Path) -> str:
@@ -188,7 +201,10 @@ def build_bundle(
 
     _write_crlf(out_dir / "install_offline.bat", INSTALL_BAT)
     _write_crlf(out_dir / "run_doctor.bat", RUN_DOCTOR_BAT)
-    (out_dir / "OFFLINE_INSTALL.md").write_text(OFFLINE_INSTALL_MD, encoding="utf-8")
+    (out_dir / "OFFLINE_INSTALL.md").write_text(
+        OFFLINE_INSTALL_MD.format(version=_read_package_version()),
+        encoding="utf-8",
+    )
 
     for name in ("install_offline.bat", "run_doctor.bat", "OFFLINE_INSTALL.md", "SHA256SUMS.txt"):
         total_bytes += (out_dir / name).stat().st_size
