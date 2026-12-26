@@ -89,6 +89,12 @@ def test_build_offline_bundle_dry_run(tmp_path: Path) -> None:
     expected_sha = hashlib.sha256(start_ui_path.read_bytes()).hexdigest()
     assert f"{expected_sha}  start_ui.bat" in sums_text
 
+    pyt_path = out_dir / "OrthoWeave.pyt"
+    assert pyt_path.is_file()
+    expected_pyt_sha = hashlib.sha256(pyt_path.read_bytes()).hexdigest()
+    assert f"{expected_pyt_sha}  OrthoWeave.pyt" in sums_text
+    assert "OrthoWeave.pyt" in doc_text
+
     pyproject_text = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert "ui/static/*" in pyproject_text
     assert "ui/static/**/*" in pyproject_text

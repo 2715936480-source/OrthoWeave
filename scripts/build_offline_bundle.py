@@ -106,6 +106,7 @@ OFFLINE_INSTALL_MD = """# OrthoWeave Windows 离线内网安装指南
 - `install_offline.bat`：一键离线安装脚本（检查 Python 3.10+ → 创建 `.venv` → 强制 `--no-index --find-links=wheels` 安装 → 自动运行 `orthoweave doctor`）。
 - `start_ui.bat`：一键启动本地离线图形工作台（`orthoweave ui`）并自动打开系统浏览器。
 - `run_doctor.bat`：随时运行离线环境与微缩端到端自检。
+- `OrthoWeave.pyt`：ArcMap 10.x / ArcGIS Pro 双兼容工具箱（零依赖冲突，自动识别同级 `.venv\\Scripts\\orthoweave.exe`）。
 
 ## 安装步骤（目标断网机）
 
@@ -126,6 +127,10 @@ OFFLINE_INSTALL_MD = """# OrthoWeave Windows 离线内网安装指南
    .\\.venv\\Scripts\\orthoweave.exe profiles
    .\\.venv\\Scripts\\orthoweave.exe ui
    ```
+5. **ArcGIS 桌面端零配置挂载**：
+   - 在 **ArcMap 10.x** 的 Catalog / ArcToolbox 中右键「Add Toolbox...」，或在 **ArcGIS Pro** 的 Catalog Pane 中右键「Toolboxes → Add Toolbox」；
+   - 直接选中本离线包根目录下的 **`OrthoWeave.pyt`** 即可零配置自动发现同级 `.venv\\Scripts\\orthoweave.exe`；
+   - 工具箱内含 `01 Environment Doctor` / `02 Inspect Imagery` / `03 Run Inference & Weaving` / `04 Evaluate QA Report` / `05 Launch Offline Workbench` 共 5 个地理处理工具，全程离线运行。
 
 ## 常见排障
 
@@ -204,6 +209,13 @@ def build_bundle(
     _write_crlf(out_dir / "install_offline.bat", INSTALL_BAT)
     _write_crlf(out_dir / "run_doctor.bat", RUN_DOCTOR_BAT)
     _write_crlf(out_dir / "start_ui.bat", START_UI_BAT)
+
+    pyt_src = REPO_ROOT / "integrations" / "arcgis" / "OrthoWeave.pyt"
+    extra_files = ["install_offline.bat", "run_doctor.bat", "start_ui.bat"]
+    if pyt_src.is_file():
+        shutil.copy2(pyt_src, out_dir / "OrthoWeave.pyt")
+        extra_files.append("OrthoWeave.pyt")
+
     (out_dir / "OFFLINE_INSTALL.md").write_text(
         OFFLINE_INSTALL_MD.format(version=_read_package_version()),
         encoding="utf-8",
@@ -216,8 +228,7 @@ def build_bundle(
         total_bytes += whl.stat().st_size
         sums_lines.append(f"{_sha256_file(whl)}  wheels/{whl.name}")
 
-    script_names = ("install_offline.bat", "run_doctor.bat", "start_ui.bat")
-    for name in script_names:
+    for name in extra_files:
         script_path = out_dir / name
         total_bytes += script_path.stat().st_size
         sums_lines.append(f"{_sha256_file(script_path)}  {name}")
