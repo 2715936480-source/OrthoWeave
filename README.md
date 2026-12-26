@@ -1,5 +1,10 @@
 # OrthoWeave (`0.1.0`)
 
+[![CI](https://github.com/2715936480-source/OrthoWeave/actions/workflows/ci.yml/badge.svg)](https://github.com/2715936480-source/OrthoWeave/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/2715936480-source/OrthoWeave?color=blue)](https://github.com/2715936480-source/OrthoWeave/releases)
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB)
+![Offline First](https://img.shields.io/badge/Mode-Offline--First-2ea44f)
+
 **离线优先的遥感大影像 BYOM（自带模型）流式推理、无缝编织与定量质检核心引擎。**
 
 专为断网机房、科研院所与工程生产环境设计：零隐式联网、零重型框架强绑、零整图内存爆炸，开箱兼容 Windows x64 预编译 Wheel。
