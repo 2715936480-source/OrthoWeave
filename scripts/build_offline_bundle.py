@@ -155,7 +155,7 @@ def _read_package_version() -> str:
             return match.group(1)
     except OSError:
         pass
-    return "0.1.0"
+    return "0.2.0"
 
 
 def _sha256_file(path: Path) -> str:

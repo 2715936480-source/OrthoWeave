@@ -97,7 +97,7 @@ export function App() {
             <span>{currentNav.label}</span>
           </div>
           <div className="topbar-right">
-            <span className="badge mono">v{boot?.version ?? "0.1.0"}</span>
+            <span className="badge mono">v{boot?.version ?? "0.2.0"}</span>
             {boot ? (
               <span
                 className={`badge ${!boot.proj_network_enabled ? "badge-ok" : "badge-err"}`}
